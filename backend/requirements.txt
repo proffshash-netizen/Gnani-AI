@@ -1,0 +1,32 @@
+# ── Core framework ────────────────────────────────────────────────────────────
+fastapi==0.115.12
+uvicorn[standard]==0.34.3
+
+# ── Database ──────────────────────────────────────────────────────────────────
+sqlalchemy[asyncio]==2.0.41
+pymysql>=1.1.0        # Sync driver used by Alembic migrations (mysql+pymysql://)
+aiomysql>=0.2.0       # Async driver used by SQLAlchemy async engine (mysql+aiomysql://)
+cryptography>=42.0.0  # Required by PyMySQL for caching_sha2_password auth
+alembic==1.16.1
+# asyncmy>=0.2.0      # Blocked by Windows AppControl DLL policy on this host; DO NOT USE
+
+# ── Configuration & environment ───────────────────────────────────────────────
+pydantic-settings==2.9.1
+python-dotenv==1.1.0
+
+# ── HTTP client (for future Gnani API calls) ─────────────────────────────────
+httpx==0.28.1
+
+# ── File upload handling ──────────────────────────────────────────────────────
+python-multipart==0.0.20   # Required by FastAPI for UploadFile / Form
+aiofiles==24.1.0            # Async file I/O
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+pytest>=8.2.0
+pytest-asyncio>=0.23.0
+
+# ── Audio processing (foundation — no models loaded at this stage) ────────────
+# torchaudio and librosa are listed here for environment documentation.
+# Install separately per your OS/CUDA configuration:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+#   pip install librosa
