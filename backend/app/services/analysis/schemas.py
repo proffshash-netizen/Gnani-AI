@@ -42,7 +42,25 @@ class ActionType(str, enum.Enum):
     PURCHASE_GIFT_CARD_OR_CRYPTO = "purchase_gift_card_or_crypto"
     INDEPENDENT_VERIFICATION_REQUEST = "independent_verification_request"
     GENERAL_INQUIRY_OR_CONVERSATION = "general_inquiry_or_conversation"
+    PAYMENT_DISCUSSION = "payment_discussion"  # Payment discussed or mentioned without explicit transfer instruction
     OTHER_ACTION = "other_action"
+    UNKNOWN = "unknown"
+
+
+class EvidenceAttribution(str, enum.Enum):
+    """
+    Identifies the precise epistemic and speaker attribution source for every claim and node:
+    - DIRECT_NARRATOR_STATEMENT: The narrator speaks directly on their own behalf.
+    - NARRATOR_REPORTED_THIRD_PARTY_STATEMENT: The narrator recounts what another party reportedly said.
+    - NARRATOR_INTERPRETATION: The narrator's subjective interpretation or understanding.
+    - NARRATOR_QUESTION_OR_INTENTION: Questions, inquiries, or intentions expressed by the narrator.
+    - INDEPENDENTLY_VERIFIED_EXTERNAL_EVIDENCE: Out-of-band documentary or external confirmation.
+    """
+    DIRECT_NARRATOR_STATEMENT = "direct_narrator_statement"
+    NARRATOR_REPORTED_THIRD_PARTY_STATEMENT = "narrator_reported_third_party_statement"
+    NARRATOR_INTERPRETATION = "narrator_interpretation"
+    NARRATOR_QUESTION_OR_INTENTION = "narrator_question_or_intention"
+    INDEPENDENTLY_VERIFIED_EXTERNAL_EVIDENCE = "independently_verified_external_evidence"
 
 
 class EvidenceType(str, enum.Enum):
@@ -55,6 +73,7 @@ class EvidenceType(str, enum.Enum):
     CONVERSATION_EVENT = "conversation_event"
     VERIFICATION_RESULT = "verification_result"
     SAFETY_POLICY = "safety_policy"
+    GROUNDED_EVIDENCE = "grounded_evidence"
 
 
 class VerificationStatus(str, enum.Enum):
@@ -157,6 +176,7 @@ class RequestedAction(BaseModel):
     is_irreversible: bool = False
     speaker_id: Optional[str] = None
     evidence_turn_index: Optional[int] = None
+    attribution: EvidenceAttribution = EvidenceAttribution.NARRATOR_REPORTED_THIRD_PARTY_STATEMENT
     verification_status: VerificationStatus = VerificationStatus.NOT_ASSESSED
     verification_record: Optional[IndependentVerificationRecord] = None
 
@@ -209,6 +229,23 @@ class EvidenceEdge(BaseModel):
     relationship: str  # e.g., "supports", "contradicts", "triggers_policy", "derived_from"
 
 
+class GroundedClaim(BaseModel):
+    """
+    Evidence-grounded claim extracted strictly from verbatim transcript statements.
+    Ensures every claim is tied to an exact supporting quote and source provenance.
+    """
+    model_config = ConfigDict(from_attributes=True)
+
+    category: str  # e.g., "requested_action", "financial_context", "claimed_identity", "urgency_and_pressure", "verification_instructions", "missing_context"
+    extracted_value: str
+    supporting_transcript_excerpt: str
+    attribution: EvidenceAttribution = EvidenceAttribution.DIRECT_NARRATOR_STATEMENT
+    evidence_source: str = "prisma_v3_stt"
+    confidence_or_status: str = "observed_in_transcript"
+    is_explicit: bool = True  # True if explicitly stated in text; False if inferred
+    notes: Optional[str] = None
+
+
 class ConversationUnderstanding(BaseModel):
     """
     Structured conversational interpretation produced by semantic models.
@@ -222,6 +259,7 @@ class ConversationUnderstanding(BaseModel):
     detected_contradictions: List[str] = Field(default_factory=list)
     missing_critical_context: List[str] = Field(default_factory=list)
     observable_events: List[ConversationEvent] = Field(default_factory=list)
+    grounded_claims: List[GroundedClaim] = Field(default_factory=list)
     assessment_status: AssessmentStatus = AssessmentStatus.INCOMPLETE
     is_assessment_complete: bool = False
 

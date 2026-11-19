@@ -144,6 +144,36 @@ class EvidenceBuilder:
         self.link(parent, action_node_id, "contains_action_request")
         return action_node_id
 
+    def link_grounded_claim(
+        self,
+        claim: Any,
+        parent_node_id: Optional[str] = None,
+    ) -> str:
+        """Registers an evidence-grounded claim node anchored to transcript quotes and attribution."""
+        parent = parent_node_id or self.root_node_id
+        attribution_str = getattr(claim, "attribution", None)
+        if hasattr(attribution_str, "value"):
+            attribution_str = attribution_str.value
+        elif attribution_str is None:
+            attribution_str = "unspecified"
+
+        claim_node_id = self.add_node(
+            evidence_type=EvidenceType.GROUNDED_EVIDENCE,
+            reference_id=claim.category,
+            description=f"[{claim.category.upper()}] ({attribution_str}) {claim.extracted_value}",
+            metadata={
+                "category": claim.category,
+                "quote": claim.supporting_transcript_excerpt,
+                "attribution": attribution_str,
+                "source": claim.evidence_source,
+                "is_explicit": claim.is_explicit,
+                "status": claim.confidence_or_status,
+                "notes": claim.notes,
+            },
+        )
+        self.link(parent, claim_node_id, f"supported_by_{attribution_str}")
+        return claim_node_id
+
     def link_verification_record(
         self,
         verification: IndependentVerificationRecord,
@@ -170,6 +200,51 @@ class EvidenceBuilder:
         self.link(verification_node_id, target_claim_or_action_node_id, "independently_verifies")
         verification.supporting_evidence_node_id = verification_node_id
         return verification_node_id
+
+    def link_diarization_evidence(self, diarization: Any, parent_node_id: Optional[str] = None) -> str:
+        """Registers acoustic speaker diarization provenance in the evidence graph."""
+        parent = parent_node_id or self.root_node_id
+        provider_name = getattr(diarization, "provider", "diarization")
+        model_name = getattr(diarization, "model", "model")
+        status_val = getattr(getattr(diarization, "status", None), "value", str(getattr(diarization, "status", "unknown")))
+        speaker_count = getattr(diarization, "speaker_count", None)
+
+        diar_node_id = self.add_node(
+            evidence_type=EvidenceType.AUDIO_RECORDING,
+            reference_id=f"diarization_{provider_name}",
+            description=f"Acoustic speaker diarization ({provider_name}/{model_name}, status: {status_val}, clusters: {speaker_count or 'unknown'})",
+            metadata={
+                "provider": provider_name,
+                "model": model_name,
+                "status": status_val,
+                "speaker_count": speaker_count,
+            },
+        )
+        self.link(parent, diar_node_id, "diarized_as")
+        return diar_node_id
+
+    def link_alignment_evidence(self, alignment: Any, transcript_node_id: str, diarization_node_id: Optional[str] = None) -> str:
+        """Registers transcript-to-speaker alignment in the evidence graph."""
+        provider_name = getattr(alignment, "provider", "alignment")
+        model_name = getattr(alignment, "model", "model")
+        status_val = getattr(getattr(alignment, "status", None), "value", str(getattr(alignment, "status", "unknown")))
+        coverage = getattr(alignment, "coverage_ratio", None)
+
+        align_node_id = self.add_node(
+            evidence_type=EvidenceType.TRANSCRIPT_SEGMENT,
+            reference_id=f"alignment_{provider_name}",
+            description=f"Transcript-to-speaker alignment ({provider_name}/{model_name}, status: {status_val}, coverage: {coverage if coverage is not None else 'unknown'})",
+            metadata={
+                "provider": provider_name,
+                "model": model_name,
+                "status": status_val,
+                "coverage_ratio": coverage,
+            },
+        )
+        self.link(transcript_node_id, align_node_id, "aligned_to")
+        if diarization_node_id:
+            self.link(diarization_node_id, align_node_id, "associated_with")
+        return align_node_id
 
     def link_policy_violation(self, policy: PolicyViolation, action_or_claim_node_id: str) -> str:
         """Links a triggered policy violation to the originating action or claim node."""

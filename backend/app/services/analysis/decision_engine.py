@@ -137,9 +137,15 @@ class DecisionEngine:
                 model_provider_used=provider_name,
             )
 
+        # ── Link any grounded claims into the evidence graph ─────────────────
+        if hasattr(understanding, "grounded_claims") and understanding.grounded_claims:
+            for gclaim in understanding.grounded_claims:
+                evidence_builder.link_grounded_claim(gclaim)
+
         # ── Case 3: Missing critical conversational context ──────────────────
         # If the transcript was ambiguous, truncated, or missing critical context, do not assume safety
         if understanding.missing_critical_context:
+            all_missing = list(missing_evidence) + [f"Missing context: {item}" for item in understanding.missing_critical_context]
             return AnalysisResult(
                 recording_id=recording_id,
                 decision=DecisionCategory.INSUFFICIENT_EVIDENCE,
@@ -149,7 +155,7 @@ class DecisionEngine:
                     "Safety cannot be presumed when critical conversational context is absent.",
                 ] + [f"Missing context: {item}" for item in understanding.missing_critical_context],
                 policy_violations=[],
-                missing_evidence_items=missing_evidence,
+                missing_evidence_items=all_missing,
                 contradictions=contradictions,
                 action_summaries=understanding.requested_actions,
                 evidence_nodes=evidence_builder.nodes,

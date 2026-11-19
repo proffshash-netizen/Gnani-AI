@@ -109,7 +109,7 @@ class Consent(Base):
 
     # Back-reference to Recording
     recording: Mapped["Recording"] = relationship(  # noqa: F821
-        "Recording", back_populates="consent"
+        "Recording", back_populates="consent", passive_deletes=True
     )
 
     @property

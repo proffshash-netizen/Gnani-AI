@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { getRecording, getRecordingAnalysis, transcribeRecording } from '../api/recordings';
+import {
+  getRecording,
+  getRecordingAnalysis,
+  executeRecordingAnalysisWorkflow,
+  transcribeRecording,
+} from '../api/recordings';
 import type { RecordingRead, AnalysisResult, DecisionCategory } from '../api/recordings';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -48,6 +53,7 @@ export default function RecordingDetailPage() {
   const [recording, setRecording] = useState<RecordingRead | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
 
   useEffect(() => {
     if (!id) return;
@@ -192,9 +198,96 @@ export default function RecordingDetailPage() {
             </div>
           )}
 
+          {/* ── Diarization & Speaker Attribution Section ────────────────── */}
+          {analysis.diarization && (
+            <div style={{ marginTop: '1.2rem', padding: '0.8rem', background: '#ffffff', borderRadius: '4px', border: '1px solid #cbd5e1' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>Acoustic Diarization ({analysis.diarization.provider})</strong>
+                <span style={{ fontSize: '0.85rem', color: analysis.diarization.status === 'completed' ? '#15803d' : '#b45309', fontWeight: 'bold' }}>
+                  Status: {analysis.diarization.status.toUpperCase()}
+                </span>
+              </div>
+              <p style={{ margin: '0.4rem 0 0.6rem 0', fontSize: '0.9rem', color: '#475569' }}>
+                Model: <code>{analysis.diarization.model}</code> | Distinct Acoustic Clusters: <strong>{analysis.diarization.speaker_count ?? 0}</strong>
+                {analysis.diarization.segments.some((s) => s.is_overlap) && (
+                  <span style={{ marginLeft: '0.8rem', color: '#b45309', fontWeight: '500' }}>⚠ Overlapping Speech Detected</span>
+                )}
+              </p>
+              {analysis.diarization.segments.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', maxHeight: '180px', overflowY: 'auto' }}>
+                  {analysis.diarization.segments.map((seg, sIdx) => (
+                    <div
+                      key={sIdx}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        padding: '0.3rem 0.6rem',
+                        background: seg.is_overlap ? '#fef3c7' : '#f8fafc',
+                        borderRadius: '3px',
+                        fontSize: '0.85rem',
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      <span>
+                        <strong>{seg.speaker_id}</strong>: {seg.start_time_seconds.toFixed(2)}s – {seg.end_time_seconds.toFixed(2)}s ({seg.duration_seconds.toFixed(2)}s)
+                      </span>
+                      <span style={{ color: seg.is_overlap ? '#b45309' : '#64748b' }}>
+                        {seg.is_overlap ? 'OVERLAPPING' : seg.attribution_status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ margin: '0.4rem 0', fontSize: '0.85rem', color: '#64748b' }}>
+                  {analysis.diarization.error_detail || 'No acoustic speaker segments detected.'}
+                </p>
+              )}
+              <small style={{ display: 'block', marginTop: '0.5rem', color: '#94a3b8', fontSize: '0.75rem' }}>
+                * Note: Speaker labels represent acoustic voice clusters (not verified legal identities).
+              </small>
+            </div>
+          )}
+
           <small style={{ display: 'block', marginTop: '1rem', color: '#64748b' }}>
             * Note: LUGIA provides advisory trust recommendations. The user always makes the final decision. LUGIA never executes financial transactions.
           </small>
+        </section>
+      )}
+
+      {/* ── Workflow Action Trigger ───────────────────────────── */}
+      {isEligible && hasTranscript && (
+        <section style={{ margin: '1rem 0', display: 'flex', gap: '1rem', alignItems: 'center' }}>
+          <button
+            disabled={isAnalyzing}
+            onClick={() => {
+              if (!id) return;
+              setIsAnalyzing(true);
+              setError(null);
+              executeRecordingAnalysisWorkflow(id)
+                .then((res) => {
+                  setAnalysis(res);
+                  setIsAnalyzing(false);
+                })
+                .catch((err) => {
+                  setIsAnalyzing(false);
+                  const msg = err.response?.data?.detail || err.message || 'Analysis workflow failed';
+                  setError(`Analysis Error: ${msg}`);
+                });
+            }}
+            style={{
+              padding: '0.6rem 1.2rem',
+              backgroundColor: isAnalyzing ? '#94a3b8' : '#0f766e',
+              color: 'white',
+              border: 'none',
+              borderRadius: '5px',
+              cursor: isAnalyzing ? 'not-allowed' : 'pointer',
+              fontWeight: '600',
+              fontSize: '0.95rem',
+            }}
+          >
+            {isAnalyzing ? 'Running Diarization & Safety Analysis…' : '⚡ Run Full Diarization & Safety Workflow'}
+          </button>
+          {isAnalyzing && <span style={{ color: '#0f766e', fontSize: '0.9rem' }}>Executing pyannote sidecar on WSL2…</span>}
         </section>
       )}
 

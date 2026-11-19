@@ -35,6 +35,10 @@ backend/uploads/
 .env
 .env.*
 !.env.example
+backend/api_key_area/gnani_credentials.env
+api_key_area/gnani_credentials.env
+*.env
+!*.env.example
 
 # ── Logs ──────────────────────────────────────────────────────────────────────
 *.log

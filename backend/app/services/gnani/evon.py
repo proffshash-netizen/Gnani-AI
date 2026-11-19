@@ -42,9 +42,12 @@ class EvonService(GnaniBaseClient):
         base_url: Optional[str] = None,
         model: Optional[str] = None,
     ) -> None:
-        effective_key = api_key or settings.gnani_evon_api_key or settings.gnani_api_key
+        effective_key = api_key or settings.gnani_evon_api_key
         effective_url = base_url or settings.gnani_evon_endpoint or settings.gnani_api_base_url
-        super().__init__(api_key=effective_key, base_url=effective_url)
+        # Pass explicit api_key or empty string to avoid falling back to general gnani_api_key
+        super().__init__(api_key=effective_key if effective_key else " ", base_url=effective_url)
+        if not effective_key:
+            self._api_key = ""
         self.model = model or settings.gnani_evon_model
 
     @property

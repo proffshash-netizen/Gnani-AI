@@ -2,6 +2,7 @@
 Analysis package initialization.
 """
 from app.services.analysis.conversation_parser import (
+    EvidenceGroundedSemanticProvider,
     SemanticAnalysisProvider,
     UnavailableSemanticProvider,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "DecisionEngine",
     "EvidenceBuilder",
     "EvidenceEdge",
+    "EvidenceGroundedSemanticProvider",
     "EvidenceNode",
     "EvidenceType",
     "PolicyViolation",

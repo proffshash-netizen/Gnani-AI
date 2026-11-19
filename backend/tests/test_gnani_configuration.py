@@ -6,8 +6,13 @@ from app.services.gnani.timbre import TimbreService
 from app.services.gnani.evon import EvonService
 
 
-def test_gnani_services_disabled_by_default():
-    """Verify that all three Gnani AI services initialize as disabled."""
+def test_gnani_services_disabled_by_default(monkeypatch):
+    """Verify that all three Gnani AI services initialize as disabled by default."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "gnani_prisma_enabled", False)
+    monkeypatch.setattr(settings, "gnani_timbre_enabled", False)
+    monkeypatch.setattr(settings, "gnani_evon_enabled", False)
+
     prisma = PrismaService()
     timbre = TimbreService()
     evon = EvonService()

@@ -8,6 +8,10 @@ from app.models.consent import (
 )
 from app.models.recording import Recording, RecordingStatus
 from app.models.transcription import Transcription
+from app.models.analysis_run import AnalysisRun, AnalysisRunStatus
+from app.models.diarization_run import DiarizationRun, DiarizationSegmentRecord
+from app.models.alignment_run import AlignmentRun
+from app.models.evidence import EvidenceNodeRecord, EvidenceEdgeRecord
 
 __all__ = [
     "Consent",
@@ -16,4 +20,11 @@ __all__ = [
     "Recording",
     "RecordingStatus",
     "Transcription",
+    "AnalysisRun",
+    "AnalysisRunStatus",
+    "DiarizationRun",
+    "DiarizationSegmentRecord",
+    "AlignmentRun",
+    "EvidenceNodeRecord",
+    "EvidenceEdgeRecord",
 ]

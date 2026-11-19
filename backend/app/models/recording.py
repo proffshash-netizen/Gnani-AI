@@ -21,6 +21,7 @@ from app.database import Base
 if TYPE_CHECKING:
     from app.models.consent import Consent
     from app.models.transcription import Transcription
+    from app.models.analysis_run import AnalysisRun
 
 
 class MySQLUUID(TypeDecorator):
@@ -105,6 +106,7 @@ class Recording(Base):
         back_populates="recording",
         uselist=False,
         lazy="selectin",
+        cascade="all, delete-orphan",
         passive_deletes=True,
     )
 
@@ -115,6 +117,17 @@ class Recording(Base):
         back_populates="recording",
         uselist=False,
         lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    # Relationships to persistent analysis runs
+    analysis_runs: Mapped[list["AnalysisRun"]] = relationship(
+        "AnalysisRun",
+        back_populates="recording",
+        order_by="desc(AnalysisRun.created_at)",
+        lazy="selectin",
+        cascade="all, delete-orphan",
         passive_deletes=True,
     )
 

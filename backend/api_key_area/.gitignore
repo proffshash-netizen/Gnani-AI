@@ -1,0 +1,4 @@
+# Ignore local credentials in this directory
+gnani_credentials.env
+*.env
+!*.env.example

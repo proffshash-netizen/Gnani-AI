@@ -55,9 +55,15 @@ class AnalysisOrchestrator:
             # Future real Gnani Evon provider integration
             self.provider = UnavailableSemanticProvider("gnani-evon-v3.3")
             self.provider_name = "gnani-evon-v3.3"
-        else:
+        elif evon.is_enabled and not evon.has_credentials:
+            # Enabled flag without credentials must report unavailable
             self.provider = UnavailableSemanticProvider("unavailable")
             self.provider_name = "unavailable"
+        else:
+            # Fall back to evidence-grounded parser when semantic provider is not explicitly supplied
+            from app.services.analysis.conversation_parser import EvidenceGroundedSemanticProvider
+            self.provider = EvidenceGroundedSemanticProvider("evidence_grounded_parser")
+            self.provider_name = "evidence_grounded_parser"
 
     async def analyze_recording(
         self,
@@ -67,10 +73,13 @@ class AnalysisOrchestrator:
         transcript_text: Optional[str] = None,
         speaker_turns: Optional[List[SpeakerTurn]] = None,
         context_metadata: Optional[dict[str, Any]] = None,
+        diarization_result: Optional[Any] = None,
+        alignment_result: Optional[Any] = None,
     ) -> AnalysisResult:
         """
         Orchestrates full safety analysis for a recording.
-        Accepts complete transcript, structured speaker turns, and conversation context.
+        Accepts complete transcript, structured speaker turns, conversation context,
+        and optional independent diarization/alignment results.
         """
         evidence_builder = EvidenceBuilder(recording_id)
 
@@ -111,7 +120,19 @@ class AnalysisOrchestrator:
             )
 
         # Register transcript evidence in graph
-        evidence_builder.link_transcript_evidence(transcript_text)
+        transcript_node_id = evidence_builder.link_transcript_evidence(transcript_text)
+
+        # Register optional diarization and alignment in evidence graph
+        diar_node_id = None
+        if diarization_result is not None:
+            diar_node_id = evidence_builder.link_diarization_evidence(diarization_result)
+
+        if alignment_result is not None:
+            evidence_builder.link_alignment_evidence(
+                alignment=alignment_result,
+                transcript_node_id=transcript_node_id,
+                diarization_node_id=diar_node_id,
+            )
 
         # ── Step 3: Semantic Understanding Extraction ─────────────────────────
         understanding = await self.provider.extract_conversation_understanding(
