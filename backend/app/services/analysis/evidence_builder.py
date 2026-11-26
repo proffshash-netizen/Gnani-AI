@@ -224,21 +224,28 @@ class EvidenceBuilder:
         return diar_node_id
 
     def link_alignment_evidence(self, alignment: Any, transcript_node_id: str, diarization_node_id: Optional[str] = None) -> str:
-        """Registers transcript-to-speaker alignment in the evidence graph."""
+        """Registers transcript-to-speaker alignment in the evidence graph with trust gate metadata (Phase 4.9.7)."""
         provider_name = getattr(alignment, "provider", "alignment")
         model_name = getattr(alignment, "model", "model")
         status_val = getattr(getattr(alignment, "status", None), "value", str(getattr(alignment, "status", "unknown")))
         coverage = getattr(alignment, "coverage_ratio", None)
+        classification = getattr(getattr(alignment, "classification", None), "value", str(getattr(alignment, "classification", "diagnostic_alignment")))
+        correspondence = getattr(getattr(alignment, "correspondence", None), "value", str(getattr(alignment, "correspondence", "not_assessed")))
+        provenance = getattr(getattr(alignment, "transcript_provenance", None), "value", str(getattr(alignment, "transcript_provenance", "unknown")))
 
         align_node_id = self.add_node(
             evidence_type=EvidenceType.TRANSCRIPT_SEGMENT,
             reference_id=f"alignment_{provider_name}",
-            description=f"Transcript-to-speaker alignment ({provider_name}/{model_name}, status: {status_val}, coverage: {coverage if coverage is not None else 'unknown'})",
+            description=f"Transcript-to-speaker alignment ({provider_name}/{model_name}, status: {status_val}, trust: {classification}, correspondence: {correspondence}, coverage: {coverage if coverage is not None else 'unknown'})",
             metadata={
                 "provider": provider_name,
                 "model": model_name,
                 "status": status_val,
                 "coverage_ratio": coverage,
+                "classification": classification,
+                "correspondence": correspondence,
+                "transcript_provenance": provenance,
+                "word_boundary_accuracy_assessed": False,
             },
         )
         self.link(transcript_node_id, align_node_id, "aligned_to")

@@ -37,9 +37,14 @@ from app.services.diarization.schemas import DiarizationResult
 logger = logging.getLogger(__name__)
 
 
+SUPPORTED_LANGUAGES = frozenset({"en", "en-in", "en-us", "en-gb"})
+MODEL_REVISION_SHA256 = "488fd4f16de84438ffc945334278c1b9fb9b7159a806c1080b16111a958c945d"
+
+
 class Wav2Vec2CtcAlignmentProvider(TranscriptAlignmentProvider):
     """
     Genuine forced alignment provider based on wav2vec2 CTC emissions and Viterbi alignment.
+    Strictly English-only (LibriSpeech 960h acoustic model).
     """
 
     def __init__(self, device: str = "cpu") -> None:
@@ -59,8 +64,31 @@ class Wav2Vec2CtcAlignmentProvider(TranscriptAlignmentProvider):
         return "WAV2VEC2_ASR_BASE_960H"
 
     @property
+    def model_revision(self) -> str:
+        return MODEL_REVISION_SHA256
+
+    @property
+    def supported_languages(self) -> frozenset[str]:
+        return SUPPORTED_LANGUAGES
+
+    @property
     def is_operational(self) -> bool:
         return True
+
+    def validate_language_support(self, language_code: Optional[str]) -> tuple[bool, Optional[str]]:
+        """
+        Validates whether this acoustic model genuinely supports the transcript's language.
+        Returns (is_supported, reason).
+        """
+        if not language_code:
+            return True, None  # Default / unspecified language, proceed to vocabulary check
+        norm_lang = language_code.strip().lower()
+        if norm_lang in SUPPORTED_LANGUAGES or norm_lang.split("-")[0] in SUPPORTED_LANGUAGES:
+            return True, None
+        return False, (
+            f"Acoustic alignment model '{self.model_name}' only supports English ({sorted(list(SUPPORTED_LANGUAGES))}). "
+            f"Transcript language '{language_code}' cannot be aligned with an English CTC model."
+        )
 
     def _ensure_model_loaded(self) -> None:
         if not self._is_loaded:
@@ -99,6 +127,45 @@ class Wav2Vec2CtcAlignmentProvider(TranscriptAlignmentProvider):
                 synthesized_turns=[],
                 coverage_ratio=0.0,
                 error_detail="Transcript is empty.",
+            )
+
+        # Step 1b: Language support validation
+        req_lang = (config or {}).get("language")
+        is_supported, lang_reason = self.validate_language_support(req_lang)
+        if not is_supported:
+            logger.warning("Unsupported language for CTC alignment: %s", lang_reason)
+            tokens = [
+                AlignedToken(
+                    token_index=rt.token_index,
+                    token=rt.raw_text,
+                    normalized_token=rt.normalized_text,
+                    char_start=rt.char_start,
+                    char_end=rt.char_end,
+                    start_time_seconds=None,
+                    end_time_seconds=None,
+                    alignment_status=AlignmentStatus.UNAVAILABLE,
+                    speaker_association_status=SpeakerAssociationStatus.UNASSIGNED,
+                    notes=lang_reason,
+                )
+                for rt in raw_tokens
+            ]
+            return AlignmentResult(
+                recording_id=recording_id,
+                diarization_id=diarization.id if diarization else None,
+                provider=self.provider_name,
+                model=self.model_name,
+                status=AlignmentStatus.UNAVAILABLE,
+                aligned_tokens=tokens,
+                synthesized_turns=[],
+                coverage_ratio=0.0,
+                unaligned_token_count=len(tokens),
+                ambiguous_token_count=0,
+                error_detail=lang_reason,
+                metadata={
+                    "model_revision": self.model_revision,
+                    "requested_language": req_lang,
+                    "supported_languages": sorted(list(self.supported_languages)),
+                },
             )
 
         # Check audio existence
@@ -153,18 +220,58 @@ class Wav2Vec2CtcAlignmentProvider(TranscriptAlignmentProvider):
             emission = emissions[0].cpu().detach()
             num_emission_frames = emission.shape[0]
 
+            # Validate emission tensor integrity (NaN / Inf protection)
+            if torch.isnan(emission).any() or torch.isinf(emission).any():
+                logger.error("Acoustic emission tensor contains NaN or Inf values.")
+                fallback_tokens = [
+                    AlignedToken(
+                        token_index=rt.token_index,
+                        token=rt.raw_text,
+                        normalized_token=rt.normalized_text,
+                        char_start=rt.char_start,
+                        char_end=rt.char_end,
+                        start_time_seconds=None,
+                        end_time_seconds=None,
+                        alignment_status=AlignmentStatus.FAILED,
+                        speaker_association_status=SpeakerAssociationStatus.UNASSIGNED,
+                        notes="Acoustic CTC emission calculation produced NaN/Inf values.",
+                    )
+                    for rt in raw_tokens
+                ]
+                return AlignmentResult(
+                    recording_id=recording_id,
+                    diarization_id=diarization.id if diarization else None,
+                    provider=self.provider_name,
+                    model=self.model_name,
+                    status=AlignmentStatus.FAILED,
+                    aligned_tokens=fallback_tokens,
+                    unaligned_token_count=len(fallback_tokens),
+                    coverage_ratio=0.0,
+                    error_detail="Acoustic CTC emission tensor contains invalid NaN or Inf numerical values.",
+                )
+
             # Step 4: Prepare transcript tokens for CTC alignment
             token_list = []
             word_token_boundaries: List[tuple[int, int]] = [] # (start_idx_in_token_list, end_idx)
 
+            # Exclude blank token (index 0 / '-') from alignable targets
+            alignable_dict = {c: idx for c, idx in self._dictionary.items() if idx != 0 and c != "-"}
+
+            # Track unsupported script tokens (e.g. Tamil Unicode \u0B80-\u0BFF)
+            unsupported_script_indices = set()
+
             for rt in raw_tokens:
-                chars = [c for c in rt.normalized_text if c in self._dictionary]
-                if not chars:
+                # Check for characters outside Latin/English vocabulary
+                has_tamil_or_non_latin = any("\u0b80" <= c <= "\u0bff" for c in rt.raw_text)
+                chars = [c for c in rt.normalized_text if c in alignable_dict]
+                if has_tamil_or_non_latin or not chars:
                     word_token_boundaries.append((-1, -1))
+                    if has_tamil_or_non_latin:
+                        unsupported_script_indices.add(rt.token_index)
                     continue
                 w_start = len(token_list)
                 for c in chars:
-                    token_list.append(self._dictionary[c])
+                    token_list.append(alignable_dict[c])
                 w_end = len(token_list)
                 word_token_boundaries.append((w_start, w_end))
                 # Add word delimiter '|'
@@ -212,8 +319,31 @@ class Wav2Vec2CtcAlignmentProvider(TranscriptAlignmentProvider):
                 # Ratio: frame index to seconds
                 frame_to_sec = audio_duration / num_emission_frames
 
+                # CTC Diagnostics: blank frame proportion and mean log probability
+                blank_frames = int((alignment == 0).sum().item())
+                blank_frame_ratio = round(blank_frames / num_emission_frames, 4) if num_emission_frames > 0 else 0.0
+                all_log_scores = [span.score for span in token_spans if hasattr(span, "score")]
+                mean_log_prob = round(float(sum(all_log_scores) / len(all_log_scores)), 4) if all_log_scores else None
+
                 # Map token spans back to each RawToken
                 for rt, (w_start, w_end) in zip(raw_tokens, word_token_boundaries):
+                    if rt.token_index in unsupported_script_indices:
+                        aligned_tokens.append(
+                            AlignedToken(
+                                token_index=rt.token_index,
+                                token=rt.raw_text,
+                                normalized_token=rt.normalized_text,
+                                char_start=rt.char_start,
+                                char_end=rt.char_end,
+                                start_time_seconds=None,
+                                end_time_seconds=None,
+                                alignment_status=AlignmentStatus.UNAVAILABLE,
+                                speaker_association_status=SpeakerAssociationStatus.UNASSIGNED,
+                                notes="Token contains Tamil script characters not supported by English acoustic CTC vocabulary.",
+                            )
+                        )
+                        continue
+
                     if w_start == -1 or w_end == -1 or w_start >= len(token_spans):
                         aligned_tokens.append(
                             AlignedToken(
@@ -299,6 +429,23 @@ class Wav2Vec2CtcAlignmentProvider(TranscriptAlignmentProvider):
                 tokens=aligned_tokens,
                 audio_duration_seconds=audio_duration,
             )
+            # If any tokens are UNAVAILABLE due to unsupported script/language,
+            # final alignment status must not be claimed as fully ALIGNED.
+            if any(t.alignment_status == AlignmentStatus.UNAVAILABLE for t in aligned_tokens):
+                if quality_metrics.aligned_tokens > 0:
+                    final_status = AlignmentStatus.PARTIALLY_ALIGNED
+                    quality_metrics.status_reason = (
+                        f"Partial alignment ({quality_metrics.coverage_ratio*100:.1f}% coverage); "
+                        f"contains unsupported script/language tokens."
+                    )
+                else:
+                    final_status = AlignmentStatus.UNAVAILABLE
+                    quality_metrics.status_reason = "All tokens are in an unsupported script/language."
+            # Inject CTC diagnostic metrics
+            if 'blank_frame_ratio' in locals():
+                quality_metrics.blank_frame_ratio = blank_frame_ratio
+            if 'mean_log_prob' in locals():
+                quality_metrics.mean_log_prob = mean_log_prob
 
             return AlignmentResult(
                 recording_id=recording_id,
@@ -316,6 +463,8 @@ class Wav2Vec2CtcAlignmentProvider(TranscriptAlignmentProvider):
                     "audio_duration_seconds": audio_duration,
                     "emission_frames": num_emission_frames,
                     "execution_time_ms": int((time.perf_counter() - start_time) * 1000),
+                    "blank_frame_ratio": blank_frame_ratio if 'blank_frame_ratio' in locals() else None,
+                    "mean_log_prob": mean_log_prob if 'mean_log_prob' in locals() else None,
                 },
             )
 

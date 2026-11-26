@@ -164,6 +164,56 @@ class DiarizationRunDetailRead(BaseModel):
     segments: List[DiarizationSegmentRead] = Field(default_factory=list)
 
 
+class AlignmentRunDetailRead(BaseModel):
+    """Detailed alignment run response with trust gate metadata (Phase 4.9.7)."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    analysis_run_id: uuid.UUID
+    status: str
+    transcript_provenance: str
+    correspondence: str
+    classification: str
+    word_boundary_accuracy_assessed: bool
+    aligned_token_count: int
+    unaligned_token_count: int
+    overlap_token_count: int
+    alignment_method: str
+    error_detail: Optional[str] = None
+    created_at: datetime
+
+
+class WordBoundaryEvaluationDetailRead(BaseModel):
+    """Read-only schema for empirical word-boundary evaluation report (Phase 4.9.9)."""
+    model_config = ConfigDict(from_attributes=True)
+
+    recording_id: uuid.UUID
+    analysis_run_id: uuid.UUID
+    audio_sha256: str
+    evaluation_status: str
+    status_reason: str
+    alignment_coverage_ratio: float
+    human_annotation_coverage_ratio: float
+    total_transcript_tokens: int
+    aligned_tokens_count: int
+    human_annotated_tokens_count: int
+    accuracy_eligible_tokens_count: int
+    unsupported_or_unalignable_tokens_count: int
+    mean_absolute_start_error_ms: Optional[float] = None
+    mean_absolute_end_error_ms: Optional[float] = None
+    mean_absolute_boundary_error_ms: Optional[float] = None
+    median_boundary_error_ms: Optional[float] = None
+    p90_boundary_error_ms: Optional[float] = None
+    max_boundary_error_ms: Optional[float] = None
+    percentage_within_50ms: Optional[float] = None
+    percentage_within_100ms: Optional[float] = None
+    percentage_within_200ms: Optional[float] = None
+    percentage_within_500ms: Optional[float] = None
+    unsupported_tokens: List[str] = Field(default_factory=list)
+    stratified_metrics: dict[str, Any] = Field(default_factory=dict)
+    speaker_evaluation: Optional[dict[str, Any]] = None
+
+
 class EvidenceNodeRead(BaseModel):
     """Evidence node schema."""
     model_config = ConfigDict(from_attributes=True)

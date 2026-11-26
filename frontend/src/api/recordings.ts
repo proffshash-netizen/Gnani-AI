@@ -55,6 +55,26 @@ export type AlignmentStatus =
   | 'unavailable'
   | 'failed';
 
+export type TranscriptProvenance =
+  | 'gnani_prisma_same_recording'
+  | 'manually_authored'
+  | 'user_supplied_external'
+  | 'imported_transcript'
+  | 'synthetic_test_data'
+  | 'unknown';
+
+export type TranscriptAudioCorrespondence =
+  | 'verified_source_association'
+  | 'unverified_correspondence'
+  | 'contradictory_provenance'
+  | 'not_assessed'
+  | 'insufficient_evidence';
+
+export type AlignmentClassification =
+  | 'trust_eligible_alignment'
+  | 'diagnostic_alignment'
+  | 'rejected_alignment';
+
 export type SpeakerAttributionStatus =
   | 'confirmed_local_speaker'
   | 'ambiguous_speaker'
@@ -184,6 +204,10 @@ export interface AlignmentRead {
   provider: string;
   model: string;
   status: AlignmentStatus;
+  transcript_provenance?: TranscriptProvenance;
+  correspondence?: TranscriptAudioCorrespondence;
+  classification?: AlignmentClassification;
+  word_boundary_accuracy_assessed?: boolean;
   aligned_tokens: AlignedTokenRead[];
   coverage_ratio: number | null;
   error_detail: string | null;
@@ -397,6 +421,108 @@ export async function getRecordingAnalysisRunEvidence(
   return data;
 }
 
+export type WordBoundaryEvaluationStatus =
+  | 'not_assessed'
+  | 'ready_for_evaluation'
+  | 'evaluated'
+  | 'insufficient_reference_data'
+  | 'failed';
+
+export interface StratifiedAccuracyMetrics {
+  category: string;
+  total_tokens: number;
+  annotated_tokens: number;
+  eligible_tokens: number;
+  mean_absolute_boundary_error_ms?: number | null;
+  median_boundary_error_ms?: number | null;
+  p90_boundary_error_ms?: number | null;
+  max_boundary_error_ms?: number | null;
+  percentage_within_50ms?: number | null;
+  percentage_within_100ms?: number | null;
+  percentage_within_200ms?: number | null;
+  percentage_within_500ms?: number | null;
+  status: WordBoundaryEvaluationStatus;
+}
+
+export interface WordBoundaryEvaluationDetail {
+  recording_id: string;
+  analysis_run_id: string;
+  audio_sha256: string;
+  evaluation_status: WordBoundaryEvaluationStatus;
+  status_reason: string;
+  alignment_coverage_ratio: number;
+  human_annotation_coverage_ratio: number;
+  total_transcript_tokens: number;
+  aligned_tokens_count: number;
+  human_annotated_tokens_count: number;
+  accuracy_eligible_tokens_count: number;
+  unsupported_or_unalignable_tokens_count: number;
+  mean_absolute_start_error_ms?: number | null;
+  mean_absolute_end_error_ms?: number | null;
+  mean_absolute_boundary_error_ms?: number | null;
+  median_boundary_error_ms?: number | null;
+  p90_boundary_error_ms?: number | null;
+  max_boundary_error_ms?: number | null;
+  percentage_within_50ms?: number | null;
+  percentage_within_100ms?: number | null;
+  percentage_within_200ms?: number | null;
+  percentage_within_500ms?: number | null;
+  unsupported_tokens: string[];
+  stratified_metrics: Record<string, StratifiedAccuracyMetrics>;
+  speaker_evaluation?: {
+    total_evaluated_tokens: number;
+    correct_speaker_assignments: number;
+    incorrect_speaker_assignments: number;
+    unassigned_tokens: number;
+    overlapping_tokens: number;
+    unannotated_speaker_tokens: number;
+    speaker_attribution_accuracy?: number | null;
+    notes?: string | null;
+  } | null;
+}
+
+export interface AlignmentRunDetail {
+  id: string;
+  analysis_run_id: string;
+  status: AlignmentStatus;
+  transcript_provenance: TranscriptProvenance;
+  correspondence: TranscriptAudioCorrespondence;
+  classification: AlignmentClassification;
+  word_boundary_accuracy_assessed: boolean;
+  aligned_token_count: number;
+  unaligned_token_count: number;
+  overlap_token_count: number;
+  alignment_method: string;
+  error_detail?: string | null;
+  created_at: string;
+}
+
+/**
+ * Retrieve transcript alignment run and trust gate status for an analysis run.
+ */
+export async function getRecordingAnalysisRunAlignment(
+  recordingId: string,
+  runId: string
+): Promise<AlignmentRunDetail> {
+  const { data } = await apiClient.get<AlignmentRunDetail>(
+    `/recordings/${recordingId}/analysis-runs/${runId}/alignment`
+  );
+  return data;
+}
+
+/**
+ * Retrieve human-verified word boundary evaluation report for an analysis run (Phase 4.9.9).
+ */
+export async function getRecordingAnalysisRunAlignmentEvaluation(
+  recordingId: string,
+  runId: string
+): Promise<WordBoundaryEvaluationDetail> {
+  const { data } = await apiClient.get<WordBoundaryEvaluationDetail>(
+    `/recordings/${recordingId}/analysis-runs/${runId}/alignment/evaluation`
+  );
+  return data;
+}
+
 /**
  * Trigger genuine Gnani Prisma v3.0 transcription for a consented recording.
  */
@@ -410,4 +536,261 @@ export async function transcribeRecording(id: string): Promise<RecordingRead> {
  */
 export async function deleteRecording(id: string): Promise<void> {
   await apiClient.delete(`/recordings/${id}`);
+}
+
+// ── Human Annotation Workbench Types & APIs (Phase 4.9.10) ──────────────────
+
+export type TokenScriptCategory =
+  | 'english_latin'
+  | 'tamil_romanized'
+  | 'tamil_unicode'
+  | 'numeric'
+  | 'mixed_or_other'
+  | 'unintelligible';
+
+export type AnnotationCertainty =
+  | 'verified'
+  | 'uncertain'
+  | 'unintelligible'
+  | 'not_annotated';
+
+export type AnnotationSetStatus =
+  | 'draft'
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'rejected'
+  | 'revision_required';
+
+export interface WordAnnotationRead {
+  id: string;
+  annotation_set_id: string;
+  token_index: number;
+  word: string;
+  start_time_seconds?: number | null;
+  end_time_seconds?: number | null;
+  script_category: TokenScriptCategory;
+  certainty: AnnotationCertainty;
+  is_overlapping: boolean;
+  speaker_label?: string | null;
+  notes?: string | null;
+}
+
+export interface WordAnnotationCreate {
+  token_index: number;
+  word: string;
+  start_time_seconds?: number | null;
+  end_time_seconds?: number | null;
+  script_category?: TokenScriptCategory;
+  certainty?: AnnotationCertainty;
+  is_overlapping?: boolean;
+  speaker_label?: string | null;
+  notes?: string | null;
+}
+
+export interface AnnotationSetRead {
+  id: string;
+  recording_id: string;
+  transcription_id?: string | null;
+  annotator_id: string;
+  version: string;
+  status: AnnotationSetStatus;
+  audio_sha256: string;
+  reviewer_id?: string | null;
+  reviewer_notes?: string | null;
+  methodology_notes?: string | null;
+  created_at: string;
+  updated_at: string;
+  word_annotations: WordAnnotationRead[];
+}
+
+export interface AnnotationSetCreatePayload {
+  annotator_id: string;
+  version?: string;
+  methodology_notes?: string | null;
+  word_annotations: WordAnnotationCreate[];
+}
+
+export interface AnnotationSetUpdatePayload {
+  version?: string;
+  methodology_notes?: string | null;
+  word_annotations?: WordAnnotationCreate[];
+}
+
+export interface AnnotationReviewActionPayload {
+  reviewer_id: string;
+  action: AnnotationSetStatus;
+  reviewer_notes?: string | null;
+}
+
+export interface TokenAgreementComparison {
+  token_index: number;
+  word: string;
+  annotator_a_id: string;
+  annotator_b_id: string;
+  annotator_a_bounds?: [number | null, number | null] | null;
+  annotator_b_bounds?: [number | null, number | null] | null;
+  annotator_a_certainty: AnnotationCertainty;
+  annotator_b_certainty: AnnotationCertainty;
+  annotator_a_script: TokenScriptCategory;
+  annotator_b_script: TokenScriptCategory;
+  annotator_a_overlap: boolean;
+  annotator_b_overlap: boolean;
+  start_diff_ms?: number | null;
+  end_diff_ms?: number | null;
+  duration_delta_ms?: number | null;
+  within_50ms?: boolean | null;
+  within_100ms?: boolean | null;
+  within_200ms?: boolean | null;
+  script_matches: boolean;
+  certainty_matches: boolean;
+  overlap_matches: boolean;
+}
+
+export interface InterAnnotatorComparisonReport {
+  recording_id: string;
+  audio_sha256: string;
+  annotator_ids: string[];
+  status: 'not_assessed' | 'computed' | 'mismatched_recording' | 'insufficient_common_tokens';
+  status_reason: string;
+  total_common_tokens: number;
+  both_placed_tokens: number;
+  one_placed_tokens: number;
+  neither_placed_tokens: number;
+  mean_absolute_start_diff_ms?: number | null;
+  mean_absolute_end_error_ms?: number | null;
+  mean_duration_delta_ms?: number | null;
+  percentage_within_50ms?: number | null;
+  percentage_within_100ms?: number | null;
+  percentage_within_200ms?: number | null;
+  script_category_disagreements: number;
+  certainty_disagreements: number;
+  overlap_flag_disagreements: number;
+  token_comparisons: TokenAgreementComparison[];
+}
+
+/**
+ * Get authenticated streaming URL for audio playback in the workbench.
+ */
+export function getRecordingAudioStreamUrl(recordingId: string): string {
+  return `${apiClient.defaults.baseURL || '/api/v1'}/recordings/${recordingId}/audio`;
+}
+
+/**
+ * List annotation sets for a recording.
+ */
+export async function listAnnotationSets(
+  recordingId: string,
+  annotatorId?: string,
+  status?: AnnotationSetStatus
+): Promise<AnnotationSetRead[]> {
+  const params: Record<string, string> = {};
+  if (annotatorId) params.annotator_id = annotatorId;
+  if (status) params.status = status;
+  const { data } = await apiClient.get<AnnotationSetRead[]>(
+    `/recordings/${recordingId}/annotations`,
+    { params }
+  );
+  return data;
+}
+
+/**
+ * Create a new draft annotation set.
+ */
+export async function createAnnotationSet(
+  recordingId: string,
+  payload: AnnotationSetCreatePayload
+): Promise<AnnotationSetRead> {
+  const { data } = await apiClient.post<AnnotationSetRead>(
+    `/recordings/${recordingId}/annotations`,
+    payload
+  );
+  return data;
+}
+
+/**
+ * Get specific annotation set.
+ */
+export async function getAnnotationSet(
+  recordingId: string,
+  annotationId: string,
+  currentAnnotatorId?: string
+): Promise<AnnotationSetRead> {
+  const params: Record<string, string> = {};
+  if (currentAnnotatorId) params.current_annotator_id = currentAnnotatorId;
+  const { data } = await apiClient.get<AnnotationSetRead>(
+    `/recordings/${recordingId}/annotations/${annotationId}`,
+    { params }
+  );
+  return data;
+}
+
+/**
+ * Save draft edits.
+ */
+export async function updateAnnotationSet(
+  recordingId: string,
+  annotationId: string,
+  payload: AnnotationSetUpdatePayload,
+  annotatorId?: string
+): Promise<AnnotationSetRead> {
+  const headers: Record<string, string> = {};
+  if (annotatorId) headers['X-Annotator-ID'] = annotatorId;
+  const { data } = await apiClient.put<AnnotationSetRead>(
+    `/recordings/${recordingId}/annotations/${annotationId}`,
+    payload,
+    { headers }
+  );
+  return data;
+}
+
+/**
+ * Submit draft annotation set for formal review.
+ */
+export async function submitAnnotationSet(
+  recordingId: string,
+  annotationId: string,
+  annotatorId?: string
+): Promise<AnnotationSetRead> {
+  const headers: Record<string, string> = {};
+  if (annotatorId) headers['X-Annotator-ID'] = annotatorId;
+  const { data } = await apiClient.post<AnnotationSetRead>(
+    `/recordings/${recordingId}/annotations/${annotationId}/submit`,
+    {},
+    { headers }
+  );
+  return data;
+}
+
+/**
+ * Lead / Peer review action on an annotation set.
+ */
+export async function reviewAnnotationSet(
+  recordingId: string,
+  annotationId: string,
+  payload: AnnotationReviewActionPayload
+): Promise<AnnotationSetRead> {
+  const { data } = await apiClient.post<AnnotationSetRead>(
+    `/recordings/${recordingId}/annotations/${annotationId}/review`,
+    payload
+  );
+  return data;
+}
+
+/**
+ * Compute inter-annotator agreement report.
+ */
+export async function getInterAnnotatorComparison(
+  recordingId: string,
+  annotatorA?: string,
+  annotatorB?: string
+): Promise<InterAnnotatorComparisonReport> {
+  const params: Record<string, string> = {};
+  if (annotatorA) params.annotator_a = annotatorA;
+  if (annotatorB) params.annotator_b = annotatorB;
+  const { data } = await apiClient.get<InterAnnotatorComparisonReport>(
+    `/recordings/${recordingId}/annotations/comparison`,
+    { params }
+  );
+  return data;
 }

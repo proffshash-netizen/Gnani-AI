@@ -237,8 +237,46 @@ class RecordingAnalysisService:
                     error_detail=f"Diarization provider error: {type(exc).__name__}: {exc}",
                 )
 
-        # ── Step 5: Alignment Execution (Preserving Uncertainty) ──────────────
+        # ── Step 5: Alignment Execution & Trust Gate (Phase 4.9.7) ───────────
         alignment_result: Optional[AlignmentResult] = None
+        from app.services.alignment.schemas import (
+            AlignmentClassification,
+            TranscriptAudioCorrespondence,
+            TranscriptProvenance,
+        )
+        from app.services.alignment.trust_gate import AlignmentTrustGate
+
+        # Establish transcript provenance
+        transcript_provenance = TranscriptProvenance.UNKNOWN
+        if recording.transcription:
+            if recording.transcription.gnani_response and recording.transcription.gnani_response.get("success"):
+                transcript_provenance = TranscriptProvenance.GNANI_PRISMA_SAME_RECORDING
+            elif recording.transcription.gnani_response:
+                transcript_provenance = TranscriptProvenance.GNANI_PRISMA_SAME_RECORDING
+            else:
+                transcript_provenance = TranscriptProvenance.IMPORTED_TRANSCRIPT
+
+        # Evaluate correspondence using trust gate
+        correspondence, corr_reason = AlignmentTrustGate.evaluate_correspondence(
+            recording_id=recording.id,
+            raw_transcript=raw_transcript or "",
+            provenance=transcript_provenance,
+            db_recording_id=recording.id,
+            db_transcription_id=recording.transcription.id if recording.transcription else None,
+            db_raw_transcript=recording.transcription.raw_text if recording.transcription else None,
+            transcription_id=recording.transcription.id if recording.transcription else None,
+        )
+
+        lang_supported = True
+        align_config = {}
+        if recording.transcription and recording.transcription.gnani_response:
+            detected_lang = recording.transcription.gnani_response.get("detected_language_code")
+            if detected_lang:
+                align_config["language"] = detected_lang
+                is_sup, _ = self._alignment_provider.validate_language_support(detected_lang)
+                if not is_sup:
+                    lang_supported = False
+
         if raw_transcript and diarization_result and diarization_result.status == DiarizationStatus.COMPLETED:
             try:
                 alignment_result = await self._alignment_provider.align_transcript_with_diarization(
@@ -246,6 +284,7 @@ class RecordingAnalysisService:
                     raw_transcript=raw_transcript,
                     diarization=diarization_result,
                     audio_path=audio_path,
+                    config=align_config,
                 )
             except Exception as exc:
                 logger.warning("Transcript alignment failed for recording %s: %s", recording_id, exc)
@@ -265,6 +304,18 @@ class RecordingAnalysisService:
                 model="none",
                 status=AlignmentStatus.UNAVAILABLE,
                 error_detail="Alignment requires completed speaker diarization.",
+            )
+
+        if alignment_result:
+            alignment_result.transcription_id = recording.transcription.id if recording.transcription else None
+            # Apply trust gate to classify alignment
+            alignment_result = AlignmentTrustGate.apply_trust_gate(
+                alignment_result=alignment_result,
+                provenance=transcript_provenance,
+                correspondence=correspondence,
+                diarization=diarization_result,
+                language_supported=lang_supported,
+                rejection_reason=corr_reason if correspondence == TranscriptAudioCorrespondence.CONTRADICTORY_PROVENANCE else None,
             )
 
         # ── Step 6: Orchestration & Policy Evaluation ─────────────────────────
@@ -382,7 +433,7 @@ class RecordingAnalysisService:
                     )
                     db.add(seg_rec)
 
-            # Persist Alignment Run
+            # Persist Alignment Run (Upgraded with Phase 4.9.7 Provenance & Trust Gate)
             if alignment_result:
                 aligned_cnt = len(alignment_result.aligned_tokens) if alignment_result.aligned_tokens else 0
                 unaligned_cnt = getattr(alignment_result, "unaligned_token_count", 0)
@@ -391,6 +442,10 @@ class RecordingAnalysisService:
                 a_run = AlignmentRun(
                     analysis_run_id=analysis_run_id,
                     status=alignment_result.status,
+                    transcript_provenance=alignment_result.transcript_provenance,
+                    correspondence=alignment_result.correspondence,
+                    classification=alignment_result.classification,
+                    word_boundary_accuracy_assessed=alignment_result.word_boundary_accuracy_assessed,
                     aligned_token_count=aligned_cnt,
                     unaligned_token_count=unaligned_cnt,
                     overlap_token_count=ambig_cnt,

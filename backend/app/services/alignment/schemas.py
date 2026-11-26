@@ -37,6 +37,42 @@ class SpeakerAssociationStatus(str, enum.Enum):
     OVERLAPPING_SPEECH = "overlapping_speech"  # Intersects multi-speaker acoustic overlap region
 
 
+class TranscriptProvenance(str, enum.Enum):
+    """
+    Origin and tracking provenance of transcript text (Phase 4.9.7).
+    Prevents confusing STT transcripts with manual or synthetic inputs.
+    """
+    GNANI_PRISMA_SAME_RECORDING = "gnani_prisma_same_recording"
+    MANUALLY_AUTHORED = "manually_authored"
+    USER_SUPPLIED_EXTERNAL = "user_supplied_external"
+    IMPORTED_TRANSCRIPT = "imported_transcript"
+    SYNTHETIC_TEST_DATA = "synthetic_test_data"
+    UNKNOWN = "unknown"
+
+
+class TranscriptAudioCorrespondence(str, enum.Enum):
+    """
+    Verification status of transcript-to-audio acoustic/provenance correspondence (Phase 4.9.7).
+    Important: VERIFIED_SOURCE_ASSOCIATION means traceable to the same recording transcription workflow,
+    NOT independent acoustic verification of every spoken word.
+    """
+    VERIFIED_SOURCE_ASSOCIATION = "verified_source_association"
+    UNVERIFIED_CORRESPONDENCE = "unverified_correspondence"
+    CONTRADICTORY_PROVENANCE = "contradictory_provenance"
+    NOT_ASSESSED = "not_assessed"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+
+
+class AlignmentClassification(str, enum.Enum):
+    """
+    Trust gate classification of the alignment result (Phase 4.9.7).
+    Separates diagnostic engine output from trusted evidence admissible in safety decisions.
+    """
+    TRUST_ELIGIBLE_ALIGNMENT = "trust_eligible_alignment"
+    DIAGNOSTIC_ALIGNMENT = "diagnostic_alignment"
+    REJECTED_ALIGNMENT = "rejected_alignment"
+
+
 class AlignedToken(BaseModel):
     """
     A single word mapped to audio bounds and speaker attribution.
@@ -84,7 +120,7 @@ class AlignedTurn(BaseModel):
 
 
 class AlignmentQualityMetrics(BaseModel):
-    """Quality and diagnostic evaluation of alignment execution."""
+    """Quality and diagnostic evaluation of alignment execution (Strengthened in Phase 4.9.7)."""
     model_config = ConfigDict(from_attributes=True)
 
     total_tokens: int = 0
@@ -95,12 +131,16 @@ class AlignmentQualityMetrics(BaseModel):
     coverage_ratio: float = 0.0
     speaker_coverage_ratio: float = 0.0
     mean_confidence: Optional[float] = None
+    min_confidence: Optional[float] = None
+    mean_log_prob: Optional[float] = None
+    blank_frame_ratio: Optional[float] = None
+    path_validity: bool = True
     status_reason: str = "Alignment completed normally."
 
 
 class AlignmentResult(BaseModel):
     """
-    Outcome of transcript-to-speaker alignment.
+    Outcome of transcript-to-speaker alignment with explicit provenance and trust gate classification (Phase 4.9.7).
     """
     model_config = ConfigDict(from_attributes=True)
 
@@ -111,6 +151,10 @@ class AlignmentResult(BaseModel):
     provider: str
     model: str
     status: AlignmentStatus
+    transcript_provenance: TranscriptProvenance = TranscriptProvenance.UNKNOWN
+    correspondence: TranscriptAudioCorrespondence = TranscriptAudioCorrespondence.NOT_ASSESSED
+    classification: AlignmentClassification = AlignmentClassification.DIAGNOSTIC_ALIGNMENT
+    word_boundary_accuracy_assessed: bool = False
     aligned_tokens: List[AlignedToken] = Field(default_factory=list)
     synthesized_turns: List[AlignedTurn] = Field(default_factory=list)
     coverage_ratio: Optional[float] = Field(None, ge=0.0, le=1.0)

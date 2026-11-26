@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from app.models.consent import Consent
     from app.models.transcription import Transcription
     from app.models.analysis_run import AnalysisRun
+    from app.models.annotation import AnnotationSetRecord
 
 
 class MySQLUUID(TypeDecorator):
@@ -126,6 +127,16 @@ class Recording(Base):
         "AnalysisRun",
         back_populates="recording",
         order_by="desc(AnalysisRun.created_at)",
+        lazy="selectin",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    # Relationships to persistent ground-truth annotation sets (Phase 4.9.10)
+    annotation_sets: Mapped[list["AnnotationSetRecord"]] = relationship(
+        "AnnotationSetRecord",
+        back_populates="recording",
+        order_by="desc(AnnotationSetRecord.created_at)",
         lazy="selectin",
         cascade="all, delete-orphan",
         passive_deletes=True,

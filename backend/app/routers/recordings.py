@@ -37,6 +37,8 @@ from app.schemas.recording import (
     EvidenceEdgeRead,
     EvidenceGraphDetailRead,
     EvidenceNodeRead,
+    AlignmentRunDetailRead,
+    WordBoundaryEvaluationDetailRead,
     IntegratedAnalysisResponse,
     RecordingRead,
     RecordingUploadResponse,
@@ -471,6 +473,185 @@ async def get_recording_analysis_run_diarization_endpoint(
         error_detail=d_run.error_detail,
         created_at=d_run.created_at,
         segments=segments_read,
+    )
+
+
+@router.get(
+    "/{recording_id}/analysis-runs/{run_id}/alignment",
+    response_model=AlignmentRunDetailRead,
+    summary="Get transcript alignment run and trust gate status for an analysis run (Read-Only)",
+)
+async def get_recording_analysis_run_alignment_endpoint(
+    recording_id: uuid.UUID,
+    run_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> AlignmentRunDetailRead:
+    """
+    Retrieves persisted transcript alignment record including provenance, correspondence,
+    and trust gate classification. Strictly read-only.
+    """
+    from app.models.alignment_run import AlignmentRun
+
+    stmt = (
+        select(AlignmentRun)
+        .join(AnalysisRun, AlignmentRun.analysis_run_id == AnalysisRun.id)
+        .where(AnalysisRun.id == run_id, AnalysisRun.recording_id == recording_id)
+    )
+    result = await db.execute(stmt)
+    a_run = result.scalar_one_or_none()
+    if not a_run:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Alignment record not found for analysis run {run_id}.",
+        )
+
+    return AlignmentRunDetailRead(
+        id=a_run.id,
+        analysis_run_id=a_run.analysis_run_id,
+        status=a_run.status.value if hasattr(a_run.status, "value") else str(a_run.status),
+        transcript_provenance=a_run.transcript_provenance.value if hasattr(a_run.transcript_provenance, "value") else str(a_run.transcript_provenance),
+        correspondence=a_run.correspondence.value if hasattr(a_run.correspondence, "value") else str(a_run.correspondence),
+        classification=a_run.classification.value if hasattr(a_run.classification, "value") else str(a_run.classification),
+        word_boundary_accuracy_assessed=bool(a_run.word_boundary_accuracy_assessed),
+        aligned_token_count=a_run.aligned_token_count,
+        unaligned_token_count=a_run.unaligned_token_count,
+        overlap_token_count=a_run.overlap_token_count,
+        alignment_method=a_run.alignment_method,
+        error_detail=a_run.error_detail,
+        created_at=a_run.created_at,
+    )
+
+
+@router.get(
+    "/{recording_id}/analysis-runs/{run_id}/alignment/evaluation",
+    response_model=WordBoundaryEvaluationDetailRead,
+    summary="Get human-verified word boundary evaluation report for an alignment run (Read-Only, Phase 4.9.9)",
+)
+async def get_recording_analysis_run_alignment_evaluation_endpoint(
+    recording_id: uuid.UUID,
+    run_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> WordBoundaryEvaluationDetailRead:
+    """
+    Retrieves empirical word-boundary accuracy evaluation against human reference annotations.
+    Strictly read-only; never triggers model inference.
+    If human reference annotations are unavailable, returns evaluation_status='not_assessed'.
+    """
+    from app.models.alignment_run import AlignmentRun
+    from app.models.recording import Recording
+    import hashlib
+    import os
+
+    # 1. Fetch AnalysisRun and AlignmentRun
+    stmt = (
+        select(AlignmentRun)
+        .join(AnalysisRun, AlignmentRun.analysis_run_id == AnalysisRun.id)
+        .where(AnalysisRun.id == run_id, AnalysisRun.recording_id == recording_id)
+    )
+    result = await db.execute(stmt)
+    a_run = result.scalar_one_or_none()
+    if not a_run:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Alignment record not found for analysis run {run_id}.",
+        )
+
+    # 2. Fetch Recording to obtain audio hash
+    rec_result = await db.execute(select(Recording).where(Recording.id == recording_id))
+    rec = rec_result.scalar_one_or_none()
+    audio_sha256 = "unknown"
+    if rec and rec.stored_path and os.path.isfile(rec.stored_path):
+        hasher = hashlib.sha256()
+        with open(rec.stored_path, "rb") as f:
+            while chunk := f.read(65536):
+                hasher.update(chunk)
+        audio_sha256 = hasher.hexdigest()
+
+    # 3. Check if an APPROVED human reference annotation set exists in MySQL (Phase 4.9.10)
+    from app.models.annotation import AnnotationSetRecord, AnnotationSetStatus
+    from app.services.alignment.boundary_evaluator import WordBoundaryEvaluationEngine
+    from app.services.alignment.evaluation_schemas import HumanRecordingAnnotationSet, HumanWordAnnotation
+    from app.services.alignment.schemas import AlignmentResult, AlignmentStatus
+
+    anno_stmt = (
+        select(AnnotationSetRecord)
+        .where(
+            AnnotationSetRecord.recording_id == recording_id,
+            AnnotationSetRecord.status == AnnotationSetStatus.APPROVED,
+        )
+        .options(selectinload(AnnotationSetRecord.word_annotations))
+        .order_by(AnnotationSetRecord.updated_at.desc())
+    )
+    anno_res = await db.execute(anno_stmt)
+    approved_set_record = anno_res.scalars().first()
+
+    human_ref_set: Optional[HumanRecordingAnnotationSet] = None
+    if approved_set_record:
+        human_ref_set = HumanRecordingAnnotationSet(
+            annotation_id=approved_set_record.id,
+            recording_id=approved_set_record.recording_id,
+            audio_sha256=approved_set_record.audio_sha256,
+            reference_transcript_id=approved_set_record.transcription_id,
+            annotator_id=approved_set_record.annotator_id,
+            annotation_version=approved_set_record.version,
+            created_at=approved_set_record.created_at,
+            word_annotations=[
+                HumanWordAnnotation(
+                    token_index=w.token_index,
+                    word=w.word,
+                    start_time_seconds=w.start_time_seconds,
+                    end_time_seconds=w.end_time_seconds,
+                    script_category=w.script_category,
+                    certainty=w.certainty,
+                    is_overlapping=w.is_overlapping,
+                    speaker_label=w.speaker_label,
+                    notes=w.notes,
+                )
+                for w in approved_set_record.word_annotations
+            ],
+            methodology_notes=approved_set_record.methodology_notes,
+        )
+
+    dummy_align = AlignmentResult(
+        id=a_run.id,
+        recording_id=recording_id,
+        provider="wav2vec2_ctc",
+        model=a_run.alignment_method,
+        status=a_run.status,
+    )
+    # Evaluates against approved human ground truth if available, otherwise NOT_ASSESSED
+    eval_report = WordBoundaryEvaluationEngine.evaluate(
+        alignment_result=dummy_align,
+        audio_sha256=audio_sha256,
+        reference_annotations=human_ref_set,
+    )
+
+    return WordBoundaryEvaluationDetailRead(
+        recording_id=recording_id,
+        analysis_run_id=run_id,
+        audio_sha256=audio_sha256,
+        evaluation_status=eval_report.evaluation_status.value,
+        status_reason=eval_report.status_reason,
+        alignment_coverage_ratio=eval_report.alignment_coverage_ratio,
+        human_annotation_coverage_ratio=eval_report.human_annotation_coverage_ratio,
+        total_transcript_tokens=eval_report.total_transcript_tokens,
+        aligned_tokens_count=eval_report.aligned_tokens_count,
+        human_annotated_tokens_count=eval_report.human_annotated_tokens_count,
+        accuracy_eligible_tokens_count=eval_report.accuracy_eligible_tokens_count,
+        unsupported_or_unalignable_tokens_count=eval_report.unsupported_or_unalignable_tokens_count,
+        mean_absolute_start_error_ms=eval_report.mean_absolute_start_error_ms,
+        mean_absolute_end_error_ms=eval_report.mean_absolute_end_error_ms,
+        mean_absolute_boundary_error_ms=eval_report.mean_absolute_boundary_error_ms,
+        median_boundary_error_ms=eval_report.median_boundary_error_ms,
+        p90_boundary_error_ms=eval_report.p90_boundary_error_ms,
+        max_boundary_error_ms=eval_report.max_boundary_error_ms,
+        percentage_within_50ms=eval_report.percentage_within_50ms,
+        percentage_within_100ms=eval_report.percentage_within_100ms,
+        percentage_within_200ms=eval_report.percentage_within_200ms,
+        percentage_within_500ms=eval_report.percentage_within_500ms,
+        unsupported_tokens=eval_report.unsupported_tokens,
+        stratified_metrics=eval_report.stratified_metrics,
+        speaker_evaluation=eval_report.speaker_evaluation.model_dump() if eval_report.speaker_evaluation else None,
     )
 
 

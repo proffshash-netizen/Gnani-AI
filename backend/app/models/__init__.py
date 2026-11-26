@@ -12,6 +12,7 @@ from app.models.analysis_run import AnalysisRun, AnalysisRunStatus
 from app.models.diarization_run import DiarizationRun, DiarizationSegmentRecord
 from app.models.alignment_run import AlignmentRun
 from app.models.evidence import EvidenceNodeRecord, EvidenceEdgeRecord
+from app.models.annotation import AnnotationSetRecord, WordAnnotationRecord, AnnotationSetStatus
 
 __all__ = [
     "Consent",
@@ -27,4 +28,7 @@ __all__ = [
     "AlignmentRun",
     "EvidenceNodeRecord",
     "EvidenceEdgeRecord",
+    "AnnotationSetRecord",
+    "WordAnnotationRecord",
+    "AnnotationSetStatus",
 ]

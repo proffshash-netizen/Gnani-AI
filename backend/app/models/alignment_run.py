@@ -26,7 +26,12 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 from app.models.recording import MySQLUUID
-from app.services.alignment.schemas import AlignmentStatus
+from app.services.alignment.schemas import (
+    AlignmentClassification,
+    AlignmentStatus,
+    TranscriptAudioCorrespondence,
+    TranscriptProvenance,
+)
 
 if TYPE_CHECKING:
     from app.models.analysis_run import AnalysisRun
@@ -34,8 +39,9 @@ if TYPE_CHECKING:
 
 class AlignmentRun(Base):
     """
-    Durable record of transcript-to-speaker alignment state.
-    Captures whether token/turn-level alignment was available, ambiguous, or failed.
+    Durable record of transcript-to-speaker alignment state (Phase 4.9.4, upgraded in Phase 4.9.7).
+    Captures whether token/turn-level alignment was available, ambiguous, or failed,
+    along with transcript provenance, correspondence verification, and trust gate classification.
     """
     __tablename__ = "alignment_runs"
 
@@ -56,6 +62,36 @@ class AlignmentRun(Base):
             values_callable=lambda obj: [e.value for e in obj],
         ),
         nullable=False,
+    )
+    transcript_provenance: Mapped[TranscriptProvenance] = mapped_column(
+        Enum(
+            TranscriptProvenance,
+            name="transcript_provenance",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        default=TranscriptProvenance.UNKNOWN,
+    )
+    correspondence: Mapped[TranscriptAudioCorrespondence] = mapped_column(
+        Enum(
+            TranscriptAudioCorrespondence,
+            name="transcript_audio_correspondence",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        default=TranscriptAudioCorrespondence.NOT_ASSESSED,
+    )
+    classification: Mapped[AlignmentClassification] = mapped_column(
+        Enum(
+            AlignmentClassification,
+            name="alignment_classification",
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=False,
+        default=AlignmentClassification.DIAGNOSTIC_ALIGNMENT,
+    )
+    word_boundary_accuracy_assessed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
     )
     aligned_token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     unaligned_token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

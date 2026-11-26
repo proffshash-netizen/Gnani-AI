@@ -14,7 +14,12 @@ from __future__ import annotations
 from typing import List, Optional
 import uuid
 
-from app.services.alignment.schemas import AlignmentResult, AlignmentStatus
+from app.services.alignment.schemas import (
+    AlignmentClassification,
+    AlignmentResult,
+    AlignmentStatus,
+    TranscriptAudioCorrespondence,
+)
 from app.services.analysis.schemas import (
     ActionType,
     DecisionCategory,
@@ -35,7 +40,7 @@ class AttributionIntegrityError(Exception):
 
 class SpeakerAttributionIntegrityEngine:
     """
-    Enforces provenance and attribution constraints across diarization and alignment.
+    Enforces provenance and attribution constraints across diarization and alignment (Phase 4.9.7).
     """
 
     @classmethod
@@ -50,7 +55,7 @@ class SpeakerAttributionIntegrityEngine:
 
         Returns:
             is_valid (bool): True if attribution is legitimate.
-            integrity_level (str): e.g., 'confirmed', 'reported', 'ambiguous', 'unaligned'.
+            integrity_level (str): e.g., 'confirmed', 'reported', 'ambiguous', 'unaligned', 'untrusted_alignment'.
             rejection_reason (Optional[str]): Explanation if invalid.
         """
         # Rule 1: Narrator-reported third party statements must not be claimed as direct speaker instructions
@@ -64,6 +69,24 @@ class SpeakerAttributionIntegrityEngine:
                 "ambiguous",
                 "Action attribution is ambiguous because multiple acoustic speakers overlap without forced-alignment resolution.",
             )
+
+        # Rule 1b (Phase 4.9.7 Trust Gate): If alignment is DIAGNOSTIC or REJECTED, or correspondence unverified,
+        # it CANNOT confirm direct speaker directives or action requests!
+        if alignment:
+            if alignment.classification in (AlignmentClassification.DIAGNOSTIC_ALIGNMENT, AlignmentClassification.REJECTED_ALIGNMENT):
+                if action.speaker_id and action.speaker_id != "narrator":
+                    return (
+                        False,
+                        "untrusted_alignment",
+                        f"Action specifies speaker '{action.speaker_id}', but transcript alignment is classified as {alignment.classification.value}. Unverified transcript correspondence cannot establish speaker actions.",
+                    )
+            if alignment.correspondence != TranscriptAudioCorrespondence.VERIFIED_SOURCE_ASSOCIATION:
+                if action.speaker_id and action.speaker_id != "narrator":
+                    return (
+                        False,
+                        "unverified_correspondence",
+                        f"Action specifies speaker '{action.speaker_id}', but transcript-to-audio correspondence is {alignment.correspondence.value}. Spoken directives cannot be confirmed from unverified transcripts.",
+                    )
 
         # Rule 3: If alignment is unaligned or unavailable, direct speaker instructions cannot be confirmed
         if alignment and alignment.status in (AlignmentStatus.UNALIGNED, AlignmentStatus.UNAVAILABLE):
@@ -96,15 +119,20 @@ class SpeakerAttributionIntegrityEngine:
         """
         sanitized = []
         for c in claims:
-            # If alignment is ambiguous and claim is marked explicit direct statement by a counterparty
-            if alignment and alignment.status == AlignmentStatus.AMBIGUOUS:
+            # If alignment is ambiguous or unverified/diagnostic, claim cannot be marked an explicit counterparty direct directive
+            if alignment and (
+                alignment.status == AlignmentStatus.AMBIGUOUS
+                or alignment.classification in (AlignmentClassification.DIAGNOSTIC_ALIGNMENT, AlignmentClassification.REJECTED_ALIGNMENT)
+                or alignment.correspondence != TranscriptAudioCorrespondence.VERIFIED_SOURCE_ASSOCIATION
+            ):
                 if c.attribution == EvidenceAttribution.DIRECT_NARRATOR_STATEMENT:
                     # Narrator speaking directly is preserved
                     sanitized.append(c)
                 else:
-                    # Downgrade or annotate ambiguous speaker claim
+                    # Downgrade or annotate unverified/ambiguous speaker claim
                     c_copy = c.model_copy()
-                    c_copy.notes = (c_copy.notes or "") + " [ATTRIBUTION AMBIGUOUS: Unaligned multi-speaker audio]"
+                    reason = "Unverified transcript correspondence" if alignment.correspondence != TranscriptAudioCorrespondence.VERIFIED_SOURCE_ASSOCIATION else "Unaligned/ambiguous multi-speaker audio"
+                    c_copy.notes = (c_copy.notes or "") + f" [ATTRIBUTION UNTRUSTED: {reason}]"
                     c_copy.is_explicit = False
                     sanitized.append(c_copy)
             else:

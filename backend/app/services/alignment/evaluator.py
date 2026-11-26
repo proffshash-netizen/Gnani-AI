@@ -81,6 +81,7 @@ class AlignmentQualityEvaluator:
         coverage = round(aligned_count / total, 4) if total > 0 else 0.0
         speaker_coverage = round(assigned_speakers / total, 4) if total > 0 else 0.0
         mean_conf = round(sum(confidences) / len(confidences), 4) if confidences else None
+        min_conf = round(min(confidences), 4) if confidences else None
 
         reason = "Alignment complete."
         if aligned_count == 0:
@@ -105,6 +106,8 @@ class AlignmentQualityEvaluator:
             coverage_ratio=coverage,
             speaker_coverage_ratio=speaker_coverage,
             mean_confidence=mean_conf,
+            min_confidence=min_conf,
+            path_validity=(sequence_anomalies == 0),
             status_reason=reason,
         )
 

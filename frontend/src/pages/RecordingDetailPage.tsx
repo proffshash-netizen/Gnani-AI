@@ -7,6 +7,7 @@ import {
   transcribeRecording,
 } from '../api/recordings';
 import type { RecordingRead, AnalysisResult, DecisionCategory } from '../api/recordings';
+import { AnnotationWorkbench } from '../components/AnnotationWorkbench';
 
 const STATUS_LABELS: Record<string, string> = {
   pending: '⏳ Pending — awaiting speech processing',
@@ -248,6 +249,35 @@ export default function RecordingDetailPage() {
             </div>
           )}
 
+          {/* ── Transcript-Audio Alignment & Trust Gate Section (Phase 4.9.7) ─ */}
+          {analysis.alignment && (
+            <div style={{ marginTop: '1.2rem', padding: '0.8rem', background: '#ffffff', borderRadius: '4px', border: '1px solid #cbd5e1' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>Transcript-to-Speaker Alignment ({analysis.alignment.provider})</strong>
+                <span style={{
+                  fontSize: '0.85rem',
+                  fontWeight: 'bold',
+                  color: analysis.alignment.classification === 'trust_eligible_alignment' ? '#15803d' : '#b45309'
+                }}>
+                  {analysis.alignment.classification === 'trust_eligible_alignment' ? '🛡 TRUST-ELIGIBLE ALIGNMENT' : '⚠ DIAGNOSTIC ALIGNMENT ONLY'}
+                </span>
+              </div>
+              <p style={{ margin: '0.4rem 0 0.4rem 0', fontSize: '0.9rem', color: '#475569' }}>
+                Status: <code>{analysis.alignment.status}</code> | Token Coverage: <strong>{analysis.alignment.coverage_ratio !== null ? `${(analysis.alignment.coverage_ratio * 100).toFixed(1)}%` : 'N/A'}</strong>
+              </p>
+              <div style={{ margin: '0.4rem 0', padding: '0.5rem', background: '#f8fafc', borderRadius: '4px', fontSize: '0.85rem', borderLeft: '3px solid #0284c7' }}>
+                <div><strong>Transcript Source:</strong> {analysis.alignment.transcript_provenance === 'gnani_prisma_same_recording' ? 'Prisma transcript — associated with this recording' : (analysis.alignment.transcript_provenance || 'Unknown origin')}</div>
+                <div><strong>Recording Association:</strong> {analysis.alignment.correspondence === 'verified_source_association' ? '✅ Verified source association (persisted transcription record)' : '⚠ Unverified / unassessed transcript correspondence'}</div>
+                <div style={{ color: '#475569', marginTop: '0.4rem', padding: '0.4rem', background: '#f1f5f9', borderRadius: '3px' }}>
+                  <strong>Word-Boundary Accuracy:</strong> <em>Not assessed — verified reference annotations unavailable.</em>
+                  <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem' }}>
+                    Alignment coverage ({analysis.alignment.coverage_ratio !== null ? `${(analysis.alignment.coverage_ratio * 100).toFixed(1)}%` : 'N/A'}) represents acoustic placement coverage of supplied tokens, distinct from empirical boundary timing accuracy.
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           <small style={{ display: 'block', marginTop: '1rem', color: '#64748b' }}>
             * Note: LUGIA provides advisory trust recommendations. The user always makes the final decision. LUGIA never executes financial transactions.
           </small>
@@ -378,7 +408,19 @@ export default function RecordingDetailPage() {
             No transcript available. Gnani Prisma v3.0 STT is ready to process consented recordings once activated in backend/.env.
           </div>
         )}
+
+        {/* Phase 4.9.10 Human Annotation Workbench */}
+        <AnnotationWorkbench
+          recordingId={recording.id}
+          transcriptText={recording.transcription?.raw_text}
+        />
       </section>
+
+      {/* Human Ground-Truth Annotation Workbench (Phase 4.9.10) */}
+      <AnnotationWorkbench
+        recordingId={recording.id}
+        transcriptText={recording.transcription?.raw_text}
+      />
 
       <p style={{ marginTop: '2rem' }}>
         <Link to="/upload">← Upload another recording</Link>
