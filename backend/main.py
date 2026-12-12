@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routers import annotations, health, recordings
+from app.routers import annotations, auth, health, recordings
 
 
 @asynccontextmanager
@@ -38,6 +38,7 @@ app.add_middleware(
 
 # ── Versioned Routers (/api/v1) ───────────────────────────────────────────────
 app.include_router(health.router, prefix="/api/v1")
+app.include_router(auth.router, prefix="/api/v1")
 app.include_router(recordings.router, prefix="/api/v1")
 app.include_router(annotations.router, prefix="/api/v1")
 

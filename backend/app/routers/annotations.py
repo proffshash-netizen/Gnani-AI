@@ -22,8 +22,10 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.database import get_db
+from app.dependencies.auth import get_current_user, require_role
 from app.models.annotation import AnnotationSetRecord, AnnotationSetStatus, WordAnnotationRecord
 from app.models.recording import Recording
+from app.models.user import User, UserRole
 from app.schemas.annotation import (
     AnnotationReviewAction,
     AnnotationSetCreate,
@@ -56,6 +58,7 @@ def _calculate_file_sha256(filepath: str) -> str:
 )
 async def get_recording_audio_stream(
     recording_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -72,17 +75,45 @@ async def get_recording_audio_stream(
             detail=f"Recording {recording_id} not found.",
         )
 
-    if not os.path.isfile(recording.stored_path):
+    if not recording.consent_given:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Audio playback denied: recording consent has not been granted.",
+        )
+
+    # Path traversal & symlink safety check
+    from app.config import settings
+    upload_root = Path(settings.upload_dir).resolve()
+    fixtures_root = (Path(__file__).resolve().parent.parent.parent / "tests" / "fixtures").resolve()
+    try:
+        resolved_path = Path(recording.stored_path).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Audio file for recording {recording_id} is missing or inaccessible on disk.",
+        )
+
+    if not (resolved_path.is_relative_to(upload_root) or resolved_path.is_relative_to(fixtures_root)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: audio path is outside authorized storage boundaries.",
+        )
+
+    if not resolved_path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Audio file for recording {recording_id} is missing on disk.",
         )
 
-    # Return FileResponse with correct media type
+    # Return FileResponse with no-store cache headers to prevent caching of sensitive audio
     return FileResponse(
-        path=recording.stored_path,
+        path=str(resolved_path),
         media_type=recording.mime_type or "audio/wav",
         filename=recording.original_filename or f"{recording_id}.wav",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
     )
 
 
@@ -97,12 +128,18 @@ async def get_recording_audio_stream(
 async def create_annotation_set_endpoint(
     recording_id: uuid.UUID,
     payload: AnnotationSetCreate,
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> AnnotationSetRead:
     """
     Creates a new ground-truth annotation set in DRAFT status.
-    Verifies that the recording exists and binds the exact audio SHA-256.
+    Derives annotator identity from the authenticated principal and rejects forged IDs.
     """
+    if payload.annotator_id and payload.annotator_id != current_user.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forged annotator_id: caller-supplied annotator_id does not match authenticated user.",
+        )
     rec_result = await db.execute(
         select(Recording)
         .where(Recording.id == recording_id)
@@ -136,7 +173,7 @@ async def create_annotation_set_endpoint(
     new_set = AnnotationSetRecord(
         recording_id=recording_id,
         transcription_id=transcription_id,
-        annotator_id=payload.annotator_id,
+        annotator_id=current_user.username,
         version=payload.version,
         status=AnnotationSetStatus.DRAFT,
         audio_sha256=audio_sha256,
@@ -174,6 +211,7 @@ async def list_annotation_sets_endpoint(
     recording_id: uuid.UUID,
     annotator_id: Optional[str] = Query(None, description="Filter sets by annotator (enforces isolation)"),
     status_filter: Optional[AnnotationSetStatus] = Query(None, alias="status"),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> List[AnnotationSetRead]:
     """
@@ -189,6 +227,14 @@ async def list_annotation_sets_endpoint(
 
     if annotator_id:
         stmt = stmt.where(AnnotationSetRecord.annotator_id == annotator_id)
+        if annotator_id != current_user.username:
+            stmt = stmt.where(AnnotationSetRecord.status != AnnotationSetStatus.DRAFT)
+    else:
+        # Never expose another user's unsubmitted DRAFT sets
+        stmt = stmt.where(
+            (AnnotationSetRecord.status != AnnotationSetStatus.DRAFT)
+            | (AnnotationSetRecord.annotator_id == current_user.username)
+        )
     if status_filter:
         stmt = stmt.where(AnnotationSetRecord.status == status_filter)
 
@@ -208,6 +254,7 @@ async def compare_annotation_sets_endpoint(
     recording_id: uuid.UUID,
     annotator_a: Optional[str] = Query(None, description="Annotator ID A (optional if only 2 exist)"),
     annotator_b: Optional[str] = Query(None, description="Annotator ID B (optional if only 2 exist)"),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> InterAnnotatorComparisonReport:
     """
@@ -231,10 +278,13 @@ async def compare_annotation_sets_endpoint(
 
     audio_sha256 = _calculate_file_sha256(recording.stored_path)
 
-    # 2. Fetch all sets for this recording
+    # 2. Fetch all non-draft sets for this recording (never leak unsubmitted DRAFT boundaries)
     stmt = (
         select(AnnotationSetRecord)
-        .where(AnnotationSetRecord.recording_id == recording_id)
+        .where(
+            AnnotationSetRecord.recording_id == recording_id,
+            AnnotationSetRecord.status != AnnotationSetStatus.DRAFT,
+        )
         .options(selectinload(AnnotationSetRecord.word_annotations))
         .order_by(AnnotationSetRecord.created_at.desc())
     )
@@ -298,13 +348,19 @@ async def compare_annotation_sets_endpoint(
 async def get_annotation_set_endpoint(
     recording_id: uuid.UUID,
     annotation_id: uuid.UUID,
-    current_annotator_id: Optional[str] = Query(None, description="Identity of requesting annotator for isolation check"),
+    current_annotator_id: Optional[str] = Query(None, description="Optional check; must match authenticated user"),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> AnnotationSetRead:
     """
     Fetch an annotation set by ID.
     Enforces isolation: draft sets of annotator A cannot be retrieved by annotator B.
     """
+    if current_annotator_id is not None and current_annotator_id != current_user.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forged current_annotator_id does not match authenticated user.",
+        )
     stmt = (
         select(AnnotationSetRecord)
         .where(
@@ -322,12 +378,8 @@ async def get_annotation_set_endpoint(
         )
 
     # Annotator isolation check:
-    # If the set is in DRAFT and current_annotator_id is provided and doesn't match annotator_id, deny access
-    if (
-        record.status == AnnotationSetStatus.DRAFT
-        and current_annotator_id is not None
-        and record.annotator_id != current_annotator_id
-    ):
+    # DRAFT sets are strictly isolated to their authenticated owner
+    if record.status == AnnotationSetStatus.DRAFT and record.annotator_id != current_user.username:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Draft annotation sets are strictly isolated and cannot be viewed by other annotators.",
@@ -346,6 +398,7 @@ async def update_annotation_set_endpoint(
     annotation_id: uuid.UUID,
     payload: AnnotationSetUpdate,
     annotator_id: Optional[str] = Header(None, alias="X-Annotator-ID"),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> AnnotationSetRead:
     """
@@ -374,10 +427,16 @@ async def update_annotation_set_endpoint(
             detail=f"Cannot edit annotation set with status '{record.status}'. Only 'draft' and 'revision_required' can be edited.",
         )
 
-    if annotator_id and record.annotator_id != annotator_id:
+    if annotator_id is not None and annotator_id != current_user.username:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Annotator '{annotator_id}' is not authorized to edit set owned by '{record.annotator_id}'.",
+            detail="Forged X-Annotator-ID header does not match authenticated user.",
+        )
+
+    if record.annotator_id != current_user.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Annotator '{current_user.username}' is not authorized to edit set owned by '{record.annotator_id}'.",
         )
 
     if payload.version:
@@ -428,6 +487,7 @@ async def submit_annotation_set_endpoint(
     recording_id: uuid.UUID,
     annotation_id: uuid.UUID,
     annotator_id: Optional[str] = Header(None, alias="X-Annotator-ID"),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> AnnotationSetRead:
     """
@@ -455,10 +515,16 @@ async def submit_annotation_set_endpoint(
             detail=f"Annotation set is already in '{record.status}' status and cannot be submitted.",
         )
 
-    if annotator_id and record.annotator_id != annotator_id:
+    if annotator_id is not None and annotator_id != current_user.username:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Annotator '{annotator_id}' is not authorized to submit set owned by '{record.annotator_id}'.",
+            detail="Forged X-Annotator-ID header does not match authenticated user.",
+        )
+
+    if record.annotator_id != current_user.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Annotator '{current_user.username}' is not authorized to submit set owned by '{record.annotator_id}'.",
         )
 
     record.status = AnnotationSetStatus.SUBMITTED
@@ -476,6 +542,7 @@ async def review_annotation_set_endpoint(
     recording_id: uuid.UUID,
     annotation_id: uuid.UUID,
     action: AnnotationReviewAction,
+    reviewer: User = Depends(require_role(UserRole.REVIEWER, UserRole.ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> AnnotationSetRead:
     """
@@ -508,8 +575,26 @@ async def review_annotation_set_endpoint(
             detail=f"Invalid review action '{action.action}'. Must be 'approved', 'rejected', or 'revision_required'.",
         )
 
+    if action.reviewer_id and action.reviewer_id != reviewer.username:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forged reviewer_id: caller-supplied reviewer_id does not match authenticated reviewer.",
+        )
+
+    if reviewer.username == record.annotator_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Self-approval or self-review is prohibited: reviewer cannot match annotator.",
+        )
+
+    if record.status not in (AnnotationSetStatus.SUBMITTED, AnnotationSetStatus.UNDER_REVIEW):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot review annotation set in '{record.status}' status. Must be 'submitted' or 'under_review'.",
+        )
+
     record.status = action.action
-    record.reviewer_id = action.reviewer_id
+    record.reviewer_id = reviewer.username
     record.reviewer_notes = action.reviewer_notes
 
     await db.commit()

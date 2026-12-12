@@ -13,6 +13,7 @@ from app.models.diarization_run import DiarizationRun, DiarizationSegmentRecord
 from app.models.alignment_run import AlignmentRun
 from app.models.evidence import EvidenceNodeRecord, EvidenceEdgeRecord
 from app.models.annotation import AnnotationSetRecord, WordAnnotationRecord, AnnotationSetStatus
+from app.models.user import User, UserRole, UserSession
 
 __all__ = [
     "Consent",
@@ -31,4 +32,7 @@ __all__ = [
     "AnnotationSetRecord",
     "WordAnnotationRecord",
     "AnnotationSetStatus",
+    "User",
+    "UserRole",
+    "UserSession",
 ]

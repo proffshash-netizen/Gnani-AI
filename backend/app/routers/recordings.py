@@ -556,8 +556,12 @@ async def get_recording_analysis_run_alignment_evaluation_endpoint(
             detail=f"Alignment record not found for analysis run {run_id}.",
         )
 
-    # 2. Fetch Recording to obtain audio hash
-    rec_result = await db.execute(select(Recording).where(Recording.id == recording_id))
+    # 2. Fetch Recording to obtain audio hash and current transcription
+    rec_result = await db.execute(
+        select(Recording)
+        .where(Recording.id == recording_id)
+        .options(selectinload(Recording.transcription))
+    )
     rec = rec_result.scalar_one_or_none()
     audio_sha256 = "unknown"
     if rec and rec.stored_path and os.path.isfile(rec.stored_path):
@@ -583,34 +587,56 @@ async def get_recording_analysis_run_alignment_evaluation_endpoint(
         .order_by(AnnotationSetRecord.updated_at.desc())
     )
     anno_res = await db.execute(anno_stmt)
-    approved_set_record = anno_res.scalars().first()
+    approved_sets = anno_res.scalars().all()
 
     human_ref_set: Optional[HumanRecordingAnnotationSet] = None
-    if approved_set_record:
-        human_ref_set = HumanRecordingAnnotationSet(
-            annotation_id=approved_set_record.id,
-            recording_id=approved_set_record.recording_id,
-            audio_sha256=approved_set_record.audio_sha256,
-            reference_transcript_id=approved_set_record.transcription_id,
-            annotator_id=approved_set_record.annotator_id,
-            annotation_version=approved_set_record.version,
-            created_at=approved_set_record.created_at,
-            word_annotations=[
-                HumanWordAnnotation(
-                    token_index=w.token_index,
-                    word=w.word,
-                    start_time_seconds=w.start_time_seconds,
-                    end_time_seconds=w.end_time_seconds,
-                    script_category=w.script_category,
-                    certainty=w.certainty,
-                    is_overlapping=w.is_overlapping,
-                    speaker_label=w.speaker_label,
-                    notes=w.notes,
-                )
-                for w in approved_set_record.word_annotations
-            ],
-            methodology_notes=approved_set_record.methodology_notes,
+    override_status: Optional[str] = None
+    override_reason: Optional[str] = None
+
+    if len(approved_sets) > 1:
+        override_status = "not_assessed"
+        override_reason = (
+            f"Multiple ({len(approved_sets)}) approved annotation sets exist for recording {recording_id}. "
+            "Refusing to silently select an arbitrary version."
         )
+    elif len(approved_sets) == 1:
+        approved_set_record = approved_sets[0]
+        if (
+            rec
+            and rec.transcription
+            and approved_set_record.transcription_id is not None
+            and approved_set_record.transcription_id != rec.transcription.id
+        ):
+            override_status = "failed"
+            override_reason = (
+                f"Transcription UUID mismatch: annotation set references {approved_set_record.transcription_id}, "
+                f"but recording's current transcription is {rec.transcription.id}."
+            )
+        else:
+            human_ref_set = HumanRecordingAnnotationSet(
+                annotation_id=approved_set_record.id,
+                recording_id=approved_set_record.recording_id,
+                audio_sha256=approved_set_record.audio_sha256,
+                reference_transcript_id=approved_set_record.transcription_id,
+                annotator_id=approved_set_record.annotator_id,
+                annotation_version=approved_set_record.version,
+                created_at=approved_set_record.created_at,
+                word_annotations=[
+                    HumanWordAnnotation(
+                        token_index=w.token_index,
+                        word=w.word,
+                        start_time_seconds=w.start_time_seconds,
+                        end_time_seconds=w.end_time_seconds,
+                        script_category=w.script_category,
+                        certainty=w.certainty,
+                        is_overlapping=w.is_overlapping,
+                        speaker_label=w.speaker_label,
+                        notes=w.notes,
+                    )
+                    for w in approved_set_record.word_annotations
+                ],
+                methodology_notes=approved_set_record.methodology_notes,
+            )
 
     dummy_align = AlignmentResult(
         id=a_run.id,
@@ -630,8 +656,8 @@ async def get_recording_analysis_run_alignment_evaluation_endpoint(
         recording_id=recording_id,
         analysis_run_id=run_id,
         audio_sha256=audio_sha256,
-        evaluation_status=eval_report.evaluation_status.value,
-        status_reason=eval_report.status_reason,
+        evaluation_status=override_status or eval_report.evaluation_status.value,
+        status_reason=override_reason or eval_report.status_reason,
         alignment_coverage_ratio=eval_report.alignment_coverage_ratio,
         human_annotation_coverage_ratio=eval_report.human_annotation_coverage_ratio,
         total_transcript_tokens=eval_report.total_transcript_tokens,

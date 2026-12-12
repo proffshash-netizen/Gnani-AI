@@ -6,7 +6,7 @@ import {
   submitAnnotationSet,
   reviewAnnotationSet,
   getInterAnnotatorComparison,
-  getRecordingAudioStreamUrl,
+  fetchRecordingAudioBlobUrl,
 } from '../api/recordings';
 import type {
   AnnotationSetRead,
@@ -34,8 +34,28 @@ export function AnnotationWorkbench({ recordingId, transcriptText }: AnnotationW
   // Editable token draft state
   const [tokens, setTokens] = useState<WordAnnotationCreate[]>([]);
   const [methodologyNotes, setMethodologyNotes] = useState<string>('');
+  const [audioUrl, setAudioUrl] = useState<string | undefined>(undefined);
 
-  const audioUrl = getRecordingAudioStreamUrl(recordingId);
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | undefined;
+    fetchRecordingAudioBlobUrl(recordingId)
+      .then((url) => {
+        if (active) {
+          objectUrl = url;
+          setAudioUrl(url);
+        } else {
+          URL.revokeObjectURL(url);
+        }
+      })
+      .catch(() => {
+        if (active) setAudioUrl(undefined);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [recordingId]);
 
   useEffect(() => {
     loadSets();

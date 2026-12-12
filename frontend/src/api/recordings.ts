@@ -677,6 +677,17 @@ export function getRecordingAudioStreamUrl(recordingId: string): string {
 }
 
 /**
+ * Fetch authenticated audio via Authorization: Bearer header and return an object URL.
+ * Avoids exposing Bearer tokens in URL query strings.
+ */
+export async function fetchRecordingAudioBlobUrl(recordingId: string): Promise<string> {
+  const { data } = await apiClient.get<Blob>(`/recordings/${recordingId}/audio`, {
+    responseType: 'blob',
+  });
+  return URL.createObjectURL(data);
+}
+
+/**
  * List annotation sets for a recording.
  */
 export async function listAnnotationSets(

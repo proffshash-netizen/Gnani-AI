@@ -115,7 +115,10 @@ class AnnotationService:
     ) -> List[AnnotationSetRecord]:
         stmt = (
             select(AnnotationSetRecord)
-            .where(AnnotationSetRecord.recording_id == recording_id)
+            .where(
+                AnnotationSetRecord.recording_id == recording_id,
+                AnnotationSetRecord.status != AnnotationSetStatus.DRAFT,
+            )
             .options(selectinload(AnnotationSetRecord.word_annotations))
             .order_by(AnnotationSetRecord.created_at.desc())
         )
@@ -149,12 +152,9 @@ class AnnotationService:
             raise LookupError(f"Annotation set {annotation_id} not found.")
 
         # Annotator isolation check:
-        if (
-            record.status == AnnotationSetStatus.DRAFT
-            and current_annotator_id is not None
-            and record.annotator_id != current_annotator_id
-        ):
-            raise PermissionError("Draft annotation sets are strictly isolated and cannot be viewed by other annotators.")
+        if record.status == AnnotationSetStatus.DRAFT:
+            if current_annotator_id is None or record.annotator_id != current_annotator_id:
+                raise PermissionError("Draft annotation sets are strictly isolated and cannot be viewed by other annotators.")
 
         return record
 
@@ -183,7 +183,7 @@ class AnnotationService:
         if record.status not in (AnnotationSetStatus.DRAFT, AnnotationSetStatus.REVISION_REQUIRED):
             raise ValueError(f"Cannot edit annotation set with status '{record.status}'. Only 'draft' and 'revision_required' can be edited.")
 
-        if annotator_id and record.annotator_id != annotator_id:
+        if not annotator_id or record.annotator_id != annotator_id:
             raise PermissionError(f"Annotator '{annotator_id}' is not authorized to edit set owned by '{record.annotator_id}'.")
 
         if payload.version:
@@ -246,7 +246,7 @@ class AnnotationService:
         if record.status not in (AnnotationSetStatus.DRAFT, AnnotationSetStatus.REVISION_REQUIRED):
             raise ValueError(f"Annotation set is already in '{record.status}' status and cannot be submitted.")
 
-        if annotator_id and record.annotator_id != annotator_id:
+        if not annotator_id or record.annotator_id != annotator_id:
             raise PermissionError(f"Annotator '{annotator_id}' is not authorized to submit set owned by '{record.annotator_id}'.")
 
         record.status = AnnotationSetStatus.SUBMITTED
@@ -282,6 +282,12 @@ class AnnotationService:
         ):
             raise ValueError(f"Invalid review action '{action.action}'.")
 
+        if action.reviewer_id == record.annotator_id:
+            raise PermissionError("Self-approval or self-review is prohibited: reviewer_id cannot match annotator_id.")
+
+        if record.status not in (AnnotationSetStatus.SUBMITTED, AnnotationSetStatus.UNDER_REVIEW):
+            raise ValueError(f"Cannot review annotation set in '{record.status}' status. Must be 'submitted' or 'under_review'.")
+
         record.status = action.action
         record.reviewer_id = action.reviewer_id
         record.reviewer_notes = action.reviewer_notes
@@ -310,7 +316,10 @@ class AnnotationService:
 
         stmt = (
             select(AnnotationSetRecord)
-            .where(AnnotationSetRecord.recording_id == recording_id)
+            .where(
+                AnnotationSetRecord.recording_id == recording_id,
+                AnnotationSetRecord.status != AnnotationSetStatus.DRAFT,
+            )
             .options(selectinload(AnnotationSetRecord.word_annotations))
             .order_by(AnnotationSetRecord.created_at.desc())
         )

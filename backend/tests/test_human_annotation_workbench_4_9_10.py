@@ -100,6 +100,20 @@ async def test_client(db_session):
 
 @pytest.mark.asyncio
 async def test_audio_streaming_endpoint(test_client, db_session, genuine_audio_path):
+    from app.models.user import User, UserRole
+    from app.services.auth_service import create_session, hash_password
+
+    user = User(
+        id=uuid.uuid4(),
+        username=f"audio_user_{uuid.uuid4().hex[:8]}",
+        password_hash=hash_password("TestPass123!"),
+        role=UserRole.ANNOTATOR,
+    )
+    db_session.add(user)
+    await db_session.commit()
+    token = await create_session(db_session, user)
+    headers = {"Authorization": f"Bearer {token}"}
+
     rec_id = uuid.uuid4()
     recording = Recording(
         id=rec_id,
@@ -113,14 +127,17 @@ async def test_audio_streaming_endpoint(test_client, db_session, genuine_audio_p
     db_session.add(recording)
     await db_session.commit()
 
-    resp = await test_client.get(f"/api/v1/recordings/{rec_id}/audio")
+    resp = await test_client.get(f"/api/v1/recordings/{rec_id}/audio", headers=headers)
     assert resp.status_code == 200
     assert "audio/wav" in resp.headers.get("content-type", "")
     assert len(resp.content) == os.path.getsize(genuine_audio_path)
 
     fake_id = uuid.uuid4()
-    resp_404 = await test_client.get(f"/api/v1/recordings/{fake_id}/audio")
+    resp_404 = await test_client.get(f"/api/v1/recordings/{fake_id}/audio", headers=headers)
     assert resp_404.status_code == 404
+
+    await db_session.delete(user)
+    await db_session.commit()
 
 
 @pytest.mark.asyncio
@@ -306,7 +323,8 @@ async def test_inter_annotator_agreement_engine(db_session, genuine_audio_path):
             WordAnnotationCreate(token_index=1, word="world", start_time_seconds=1.60, end_time_seconds=2.10, certainty=AnnotationCertainty.VERIFIED, script_category=TokenScriptCategory.ENGLISH_LATIN),
         ],
     )
-    await AnnotationService.create_annotation_set(db_session, rec_id, payload_a)
+    set_a = await AnnotationService.create_annotation_set(db_session, rec_id, payload_a)
+    await AnnotationService.submit_annotation_set(db_session, rec_id, set_a.id, annotator_id="annotator_A")
 
     rep_one = await AnnotationService.compare_annotators(db_session, rec_id)
     assert rep_one.status == InterAnnotatorAgreementStatus.NOT_ASSESSED
@@ -319,7 +337,8 @@ async def test_inter_annotator_agreement_engine(db_session, genuine_audio_path):
             WordAnnotationCreate(token_index=1, word="world", start_time_seconds=1.60, end_time_seconds=2.17, certainty=AnnotationCertainty.UNCERTAIN, script_category=TokenScriptCategory.ENGLISH_LATIN),
         ],
     )
-    await AnnotationService.create_annotation_set(db_session, rec_id, payload_b)
+    set_b = await AnnotationService.create_annotation_set(db_session, rec_id, payload_b)
+    await AnnotationService.submit_annotation_set(db_session, rec_id, set_b.id, annotator_id="annotator_B")
 
     rep_cmp = await AnnotationService.compare_annotators(db_session, rec_id)
     assert rep_cmp.status == InterAnnotatorAgreementStatus.COMPUTED
@@ -383,6 +402,7 @@ async def test_approved_reference_enables_empirical_evaluation(test_client, db_s
         ],
     )
     anno_set = await AnnotationService.create_annotation_set(db_session, rec_id, payload)
+    await AnnotationService.submit_annotation_set(db_session, rec_id, anno_set.id, annotator_id="gold_standard_annotator")
     await AnnotationService.review_annotation_set(
         db_session,
         rec_id,
