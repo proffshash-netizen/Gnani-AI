@@ -110,3 +110,18 @@ async def revoke_token(db: AsyncSession, raw_token: str) -> bool:
     session.revoked_at = datetime.now(timezone.utc)
     await db.commit()
     return True
+
+
+async def revoke_all_user_sessions(db: AsyncSession, user_id: object) -> int:
+    """Revoke all active sessions for a user (e.g., on password change)."""
+    now = datetime.now(timezone.utc)
+    stmt = select(UserSession).where(
+        UserSession.user_id == user_id,
+        UserSession.revoked_at.is_(None),
+    )
+    res = await db.execute(stmt)
+    sessions = res.scalars().all()
+    for s in sessions:
+        s.revoked_at = now
+    await db.commit()
+    return len(sessions)

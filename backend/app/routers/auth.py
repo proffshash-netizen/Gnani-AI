@@ -27,16 +27,20 @@ from app.models.user import User, UserRole
 from app.services.auth_service import (
     create_session,
     hash_password,
+    revoke_all_user_sessions,
     revoke_token,
     verify_password,
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-# In-memory sliding-window login rate limiter (max 10 failed attempts per 60s)
+# In-memory sliding-window login rate limiter (max 10 failed attempts per 60s).
+# Bounded to _MAX_TRACKED_KEYS to prevent unbounded memory growth.
+# NOTE: Process-local only; not shared across multiple workers or restarts.
 _LOGIN_ATTEMPTS: dict[str, list[float]] = defaultdict(list)
 _RATE_LIMIT_WINDOW_SECONDS = 60.0
 _MAX_LOGIN_ATTEMPTS = 10
+_MAX_TRACKED_KEYS = 10000
 
 
 class UserRegisterRequest(BaseModel):
@@ -69,6 +73,13 @@ class LoginResponse(BaseModel):
 
 class RoleUpdateRequest(BaseModel):
     role: UserRole
+
+
+class PasswordChangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
@@ -106,6 +117,14 @@ async def login_user(
     client_ip = request.client.host if request.client else "unknown"
     rate_key = f"{client_ip}:{payload.username}"
     now = time.monotonic()
+    if len(_LOGIN_ATTEMPTS) > _MAX_TRACKED_KEYS:
+        # Evict keys with no recent attempts
+        stale = [k for k, ts_list in _LOGIN_ATTEMPTS.items() if not ts_list or now - ts_list[-1] >= _RATE_LIMIT_WINDOW_SECONDS]
+        for k in stale:
+            _LOGIN_ATTEMPTS.pop(k, None)
+        if len(_LOGIN_ATTEMPTS) > _MAX_TRACKED_KEYS:
+            _LOGIN_ATTEMPTS.clear()
+
     _LOGIN_ATTEMPTS[rate_key] = [
         ts for ts in _LOGIN_ATTEMPTS[rate_key] if now - ts < _RATE_LIMIT_WINDOW_SECONDS
     ]
@@ -156,6 +175,23 @@ async def logout_user(
 async def get_me(current_user: User = Depends(get_current_user)) -> UserRead:
     """Return the currently authenticated user."""
     return UserRead.model_validate(current_user)
+
+
+@router.post("/change-password", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def change_password(
+    payload: PasswordChangeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Change the authenticated user's password and invalidate all existing sessions."""
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect.",
+        )
+    current_user.password_hash = hash_password(payload.new_password)
+    await db.commit()
+    await revoke_all_user_sessions(db, current_user.id)
 
 
 @router.patch("/users/{user_id}/role", response_model=UserRead)
